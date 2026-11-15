@@ -26,14 +26,17 @@ func (f Faults) validate() {
 	}
 }
 
+// Stats counts what happened to messages. Every Send and every duplicate
+// copy ends up in exactly one of the other counters, so
+// Sent + Duplicated == Delivered + Dropped + Blocked + Undeliverable + InFlight.
 type Stats struct {
-	Sent          int
-	Duplicated    int
-	Delivered     int
-	Dropped       int
-	Blocked       int
-	Undeliverable int
-	InFlight      int
+	Sent          int // Sends from open endpoints
+	Duplicated    int // extra copies created by Faults.Dup
+	Delivered     int // copies placed in the receiver's inbox
+	Dropped       int // messages lost to Faults.Drop or a DropIf rule
+	Blocked       int // copies lost to a partition, at send time or on arrival
+	Undeliverable int // copies that arrived while the receiver was closed or never opened
+	InFlight      int // copies still waiting out their delay
 }
 
 type link struct{ from, to proto.NodeID }
@@ -58,6 +61,7 @@ type endpoint struct {
 	once    sync.Once
 }
 
+// Network is the simulated network. All methods are safe for concurrent use.
 type Network struct {
 	seed int64
 
