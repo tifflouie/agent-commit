@@ -123,10 +123,93 @@ func (n *Network) Endpoint(id proto.NodeID) proto.Transport {
 }
 
 // Partition drops all traffic between group a and group b until Heal.
-func (n *Network) Partition(a, b []proto.NodeID) { panic("TODO(tiffany)") }
+// Partitions add up: after Partition(a, b) and Partition(b, c), both cuts
+// hold. Traffic within a group, or to nodes in neither group, is unaffected.
+// Messages already in flight across a new cut are lost when they arrive.
+func (n *Network) Partition(a, b []proto.NodeID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				panic(fmt.Sprintf("simnet: %s is on both sides of the partition", x))
+			}
+			n.cut[link{x, y}] = true
+			n.cut[link{y, x}] = true
+		}
+	}
+	n.tracef("partition %v | %v", a, b)
+}
 
 // Heal removes every partition.
-func (n *Network) Heal() { panic("TODO(tiffany)") }
+func (n *Network) Heal() {
+	n.mu.Lock()
+	n.cut = make(map[link]bool)
+	n.tracef("healed")
+	n.mu.Unlock()
+}
+
+// DropIf drops every message for which match returns true, before any random
+// fault, e.g. every Prepare to p2:
+//
+//	net.DropIf(func(m proto.Message) bool { return m.Type == proto.MsgPrepare && m.To == "p2" })
+//
+// It returns a function that removes the rule. match runs with the network
+// locked, so it must not call back into the network.
+func (n *Network) DropIf(match func(m proto.Message) bool) (remove func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.nextRule++
+	id := n.nextRule
+	n.rules = append(n.rules, rule{id: id, match: match})
+	return func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		kept := n.rules[:0]
+		for _, r := range n.rules {
+			if r.id != id {
+				kept = append(kept, r)
+			}
+		}
+		n.rules = kept
+	}
+}
+
+// Stats returns a snapshot of the message counters.
+func (n *Network) Stats() Stats {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.stats
+}
+
+// SetTrace logs the fate of every message through logf (e.g. t.Logf); nil
+// turns it off. Tracing stops when the network is closed.
+func (n *Network) SetTrace(logf func(format string, args ...any)) {
+	n.mu.Lock()
+	n.trace = logf
+	n.mu.Unlock()
+}
+
+// Close shuts the network down: every endpoint is closed and messages in
+// flight are discarded.
+func (n *Network) Close() {
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	n.closed = true
+	n.trace = nil
+	eps := make([]*endpoint, 0, len(n.endpoints))
+	for _, ep := range n.endpoints {
+		eps = append(eps, ep)
+	}
+	n.endpoints = make(map[proto.NodeID]*endpoint)
+	n.mu.Unlock()
+	for _, ep := range eps {
+		ep.shutdown()
+	}
+}
 
 func newEndpoint(n *Network, id proto.NodeID) *endpoint {
 	e := &endpoint{
