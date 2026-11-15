@@ -5,7 +5,8 @@ package simnet
 
 import (
 	"fmt"
-	"math/rand/v2"
+	"hash/fnv"
+	"math/rand"
 	"sync"
 	"time"
 
@@ -96,11 +97,277 @@ func (n *Network) SetFaults(f Faults) {
 }
 
 // Endpoint opens id's endpoint. Opening the same id again (a restart)
-// replaces the old endpoint; messages to id go to the new one.
-func (n *Network) Endpoint(id proto.NodeID) proto.Transport { panic("TODO(tiffany)") }
+// replaces the old endpoint; messages to id go to the new one. The old
+// endpoint is closed, so a leftover goroutine from the old node can no longer
+// send or receive.
+func (n *Network) Endpoint(id proto.NodeID) proto.Transport {
+	ep := newEndpoint(n, id)
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		ep.shutdown()
+		return ep
+	}
+	old := n.endpoints[id]
+	n.endpoints[id] = ep
+	if old != nil {
+		n.tracef("%s restarted", id)
+	} else {
+		n.tracef("%s opened", id)
+	}
+	n.mu.Unlock()
+	if old != nil {
+		old.shutdown()
+	}
+	return ep
+}
 
 // Partition drops all traffic between group a and group b until Heal.
 func (n *Network) Partition(a, b []proto.NodeID) { panic("TODO(tiffany)") }
 
 // Heal removes every partition.
 func (n *Network) Heal() { panic("TODO(tiffany)") }
+
+func newEndpoint(n *Network, id proto.NodeID) *endpoint {
+	e := &endpoint{
+		net:     n,
+		id:      id,
+		wake:    make(chan struct{}, 1),
+		out:     make(chan proto.Message),
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	go e.pump()
+	return e
+}
+
+func (e *endpoint) shutdown() {
+	e.once.Do(func() {
+		e.mu.Lock()
+		e.closed = true
+		e.queue = nil
+		e.mu.Unlock()
+		close(e.done)
+	})
+	<-e.stopped
+}
+
+func (e *endpoint) isClosed() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// tracef logs through the trace function, if any. Callers hold n.mu, which
+// keeps a late timer from logging after Close (and after the test ends).
+func (n *Network) tracef(format string, args ...any) {
+	if n.trace != nil {
+		n.trace("simnet: "+format, args...)
+	}
+}
+
+func (n *Network) send(from *endpoint, m proto.Message) {
+	m.From = from.id // a node can't send as someone else
+	n.mu.Lock()
+	if n.closed || from.isClosed() {
+		n.mu.Unlock()
+		return
+	}
+	n.stats.Sent++
+
+	// Always take the same four draws, so the k-th message on a link gets the
+	// same rolls whether or not a rule or partition stops it first.
+	r := n.linkRand(m.From, m.To)
+	dropRoll, dupRoll, d1, d2 := r.Float64(), r.Float64(), r.Float64(), r.Float64()
+
+	switch {
+	case n.matchRule(m):
+		n.stats.Dropped++
+		n.tracef("%s dropped by rule", describe(m))
+		n.mu.Unlock()
+		return
+	case n.cut[link{m.From, m.To}]:
+		n.stats.Blocked++
+		n.tracef("%s blocked by partition", describe(m))
+		n.mu.Unlock()
+		return
+	case dropRoll < n.faults.Drop:
+		n.stats.Dropped++
+		n.tracef("%s dropped", describe(m))
+		n.mu.Unlock()
+		return
+	}
+
+	copies := []proto.Message{m}
+	delays := []time.Duration{n.delay(d1)}
+	if dupRoll < n.faults.Dup {
+		dup := m
+		dup.Ops = cloneOps(m.Ops)
+		copies = append(copies, dup)
+		delays = append(delays, n.delay(d2))
+		n.stats.Duplicated++
+	}
+	n.tracef("%s sent, delays %v", describe(m), delays)
+
+	var now []proto.Message
+	for i := range copies {
+		c := copies[i]
+		n.stats.InFlight++
+		if delays[i] <= 0 {
+			now = append(now, c)
+			continue
+		}
+		time.AfterFunc(delays[i], func() { n.deliver(c) })
+	}
+	n.mu.Unlock()
+
+	// Zero-delay copies arrive before Send returns, so a fault-free network
+	// is FIFO per sender.
+	for _, c := range now {
+		n.deliver(c)
+	}
+}
+
+func (n *Network) delay(u float64) time.Duration {
+	return time.Duration(u * float64(n.faults.MaxDelay))
+}
+
+// linkRand returns the random stream for one directed link. Callers hold n.mu.
+func (n *Network) linkRand(from, to proto.NodeID) *rand.Rand {
+	k := link{from, to}
+	r := n.links[k]
+	if r == nil {
+		h := fnv.New64a()
+		h.Write([]byte(from))
+		h.Write([]byte{0})
+		h.Write([]byte(to))
+		r = rand.New(rand.NewSource(n.seed ^ int64(h.Sum64())))
+		n.links[k] = r
+	}
+	return r
+}
+
+// matchRule reports whether a DropIf rule drops m. Callers hold n.mu.
+func (n *Network) matchRule(m proto.Message) bool {
+	for _, r := range n.rules {
+		if r.match(m) {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Network) deliver(m proto.Message) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.stats.InFlight--
+	switch ep := n.endpoints[m.To]; {
+	case n.closed:
+	case n.cut[link{m.From, m.To}]:
+		n.stats.Blocked++
+		n.tracef("%s blocked by partition in flight", describe(m))
+	case ep == nil || !ep.enqueue(m):
+		n.stats.Undeliverable++
+		n.tracef("%s undeliverable, %s is down", describe(m), m.To)
+	default:
+		n.stats.Delivered++
+		n.tracef("%s delivered", describe(m))
+	}
+}
+
+func cloneOps(ops [][]byte) [][]byte {
+	if ops == nil {
+		return nil
+	}
+	c := make([][]byte, len(ops))
+	for i, op := range ops {
+		c[i] = append([]byte(nil), op...)
+	}
+	return c
+}
+
+func describe(m proto.Message) string {
+	var what string
+	switch m.Type {
+	case proto.MsgPrepare:
+		what = fmt.Sprintf("Prepare(%d ops)", len(m.Ops))
+	case proto.MsgVote:
+		what = "Vote(no)"
+		if m.Vote == proto.VoteYes {
+			what = "Vote(yes)"
+		}
+	case proto.MsgDecision:
+		what = "Decision(abort)"
+		if m.Decision == proto.DecisionCommit {
+			what = "Decision(commit)"
+		}
+	case proto.MsgAck:
+		what = "Ack"
+	case proto.MsgQuery:
+		what = "Query"
+	default:
+		what = fmt.Sprintf("type %d", m.Type)
+	}
+	return fmt.Sprintf("%s->%s tx %d %s", m.From, m.To, m.Tx, what)
+}
+
+// Close takes the node off the network, as if it crashed: messages waiting in
+// its inbox are discarded and later messages to it are undeliverable. By the
+// time Close returns, the Recv channel is closed. Reopen with Network.Endpoint.
+func (e *endpoint) Close() {
+	n := e.net
+	n.mu.Lock()
+	if n.endpoints[e.id] == e {
+		delete(n.endpoints, e.id)
+		n.tracef("%s closed", e.id)
+	}
+	n.mu.Unlock()
+	e.shutdown()
+}
+
+// enqueue adds m to the inbox without blocking. It reports false if the
+// endpoint is closed.
+func (e *endpoint) enqueue(m proto.Message) bool {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return false
+	}
+	e.queue = append(e.queue, m)
+	e.mu.Unlock()
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// pump moves messages from the queue to Recv, in order.
+func (e *endpoint) pump() {
+	defer close(e.stopped)
+	defer close(e.out)
+	for {
+		e.mu.Lock()
+		if len(e.queue) == 0 {
+			e.mu.Unlock()
+			select {
+			case <-e.wake: // a message was added: go check the queue
+				continue
+			case <-e.done: // shut down: exit
+				return
+			}
+		}
+		m := e.queue[0]
+		e.queue[0] = proto.Message{}
+		e.queue = e.queue[1:]
+		e.mu.Unlock()
+		select {
+		case e.out <- m:
+		case <-e.done:
+			return
+		}
+	}
+}
