@@ -314,6 +314,14 @@ func describe(m proto.Message) string {
 	return fmt.Sprintf("%s->%s tx %d %s", m.From, m.To, m.Tx, what)
 }
 
+// Send hands m to the network addressed to m.To, with m.From set to this
+// node. It never blocks; m may be dropped, duplicated, or delayed. After
+// Close it does nothing.
+func (e *endpoint) Send(m proto.Message) { e.net.send(e, m) }
+
+// Recv returns the inbox. It is closed when the endpoint is closed.
+func (e *endpoint) Recv() <-chan proto.Message { return e.out }
+
 // Close takes the node off the network, as if it crashed: messages waiting in
 // its inbox are discarded and later messages to it are undeliverable. By the
 // time Close returns, the Recv channel is closed. Reopen with Network.Endpoint.
