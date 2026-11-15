@@ -1,6 +1,21 @@
 // Package simnet is the in-memory, fault-injecting network. Every random
 // choice comes from one seed; tests print Seed() on failure. When
 // duplicating a message, deep-copy Ops. Owner: Tiffany.
+//
+// Each directed link (from, to) draws from its own random stream derived from
+// the seed, so the k-th message on a link always meets the same fate (dropped
+// or not, duplicated or not, its delays) no matter how goroutines sending on
+// other links interleave. Timing comes from the real clock, so two runs with
+// the same seed see the same faults on each link but can still schedule
+// differently.
+//
+// Typical test setup:
+//
+//	net := simnet.NewTest(t, simnet.Faults{Drop: 0.1, Dup: 0.1, MaxDelay: 5 * time.Millisecond})
+//	coord := net.Endpoint("coord")
+//	p1 := net.Endpoint("p1")
+//	net.Partition([]proto.NodeID{"coord"}, []proto.NodeID{"p1"})
+//	net.Heal()
 package simnet
 
 import (
