@@ -75,7 +75,7 @@ func New(seed int64) *Network {
 }
 
 // Seed returns the seed this network was built with.
-func (n *Network) Seed() int64 { panic("TODO(tiffany)") }
+func (n *Network) Seed() int64 { return n.seed }
 
 // SetFaults changes fault rates for all future messages.
 func (n *Network) SetFaults(f Faults) { panic("TODO(tiffany)") }
