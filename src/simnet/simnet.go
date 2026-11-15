@@ -65,7 +65,14 @@ type Network struct {
 	trace     func(format string, args ...any)
 }
 
-func New(seed int64) *Network { panic("TODO(tiffany)") }
+func New(seed int64) *Network {
+	return &Network{
+		seed:      seed,
+		endpoints: make(map[proto.NodeID]*endpoint),
+		links:     make(map[link]*rand.Rand),
+		cut:       make(map[link]bool),
+	}
+}
 
 // Seed returns the seed this network was built with.
 func (n *Network) Seed() int64 { panic("TODO(tiffany)") }
