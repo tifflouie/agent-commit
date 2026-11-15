@@ -4,8 +4,8 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 | **Sprint** | [1 or 2] |
 |---|---|
-| **Partner 1** | [Name, Andrew ID] |
-| **Partner 2** | [Name, Andrew ID] |
+| **Partner 1** | Su Li, suli |
+| **Partner 2** | Tiffany Louie, tlouie2 |
 | **Commit summarized** | [Commit hash of the state this summary describes] |
 
 ## 1. Sprint goals and status
