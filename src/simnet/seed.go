@@ -28,3 +28,17 @@ func Seed(t testing.TB) int64 {
 	})
 	return seed
 }
+
+// NewTest returns a network seeded by Seed(t), with faults f, that is closed
+// when the test ends. Set SIMNET_TRACE=1 to log every message's fate through
+// t.Logf.
+func NewTest(t testing.TB, f Faults) *Network {
+	t.Helper()
+	n := New(Seed(t))
+	n.SetFaults(f)
+	if os.Getenv("SIMNET_TRACE") != "" {
+		n.SetTrace(t.Logf)
+	}
+	t.Cleanup(n.Close)
+	return n
+}
