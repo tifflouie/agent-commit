@@ -4,6 +4,7 @@
 package simnet
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -16,6 +17,12 @@ type Faults struct {
 	Drop     float64       // probability a message is dropped
 	Dup      float64       // probability a message is delivered twice
 	MaxDelay time.Duration // each delivery waits a random [0, MaxDelay); this also reorders
+}
+
+func (f Faults) validate() {
+	if f.Drop < 0 || f.Drop > 1 || f.Dup < 0 || f.Dup > 1 || f.MaxDelay < 0 {
+		panic(fmt.Sprintf("simnet: bad faults %+v: Drop and Dup must be in [0, 1], MaxDelay >= 0", f))
+	}
 }
 
 type Stats struct {
@@ -65,6 +72,8 @@ type Network struct {
 	trace     func(format string, args ...any)
 }
 
+// New returns a fault-free network whose random choices all derive from seed.
+// Call SetFaults to turn faults on.
 func New(seed int64) *Network {
 	return &Network{
 		seed:      seed,
@@ -77,8 +86,14 @@ func New(seed int64) *Network {
 // Seed returns the seed this network was built with.
 func (n *Network) Seed() int64 { return n.seed }
 
-// SetFaults changes fault rates for all future messages.
-func (n *Network) SetFaults(f Faults) { panic("TODO(tiffany)") }
+// SetFaults changes fault rates for all future messages. Messages already in
+// flight keep the delay they were given.
+func (n *Network) SetFaults(f Faults) {
+	f.validate()
+	n.mu.Lock()
+	n.faults = f
+	n.mu.Unlock()
+}
 
 // Endpoint opens id's endpoint. Opening the same id again (a restart)
 // replaces the old endpoint; messages to id go to the new one.
