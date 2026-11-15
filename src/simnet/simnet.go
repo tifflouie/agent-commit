@@ -4,6 +4,8 @@
 package simnet
 
 import (
+	"math/rand/v2"
+	"sync"
 	"time"
 
 	"p3/proto"
@@ -16,8 +18,51 @@ type Faults struct {
 	MaxDelay time.Duration // each delivery waits a random [0, MaxDelay); this also reorders
 }
 
+type Stats struct {
+	Sent          int
+	Duplicated    int
+	Delivered     int
+	Dropped       int
+	Blocked       int
+	Undeliverable int
+	InFlight      int
+}
+
+type link struct{ from, to proto.NodeID }
+
+type rule struct {
+	id    int
+	match func(m proto.Message) bool
+}
+
+type endpoint struct {
+	net *Network
+	id  proto.NodeID
+
+	mu     sync.Mutex
+	closed bool
+	queue  []proto.Message
+
+	wake    chan struct{} // nudges pump when the queue grows
+	out     chan proto.Message
+	done    chan struct{} // closed by shutdown
+	stopped chan struct{} // closed when pump exits
+	once    sync.Once
+}
+
 type Network struct {
-	// TODO(tiffany)
+	seed int64
+
+	mu        sync.Mutex
+	closed    bool
+	faults    Faults
+	endpoints map[proto.NodeID]*endpoint
+	links     map[link]*rand.Rand
+	cut       map[link]bool // partitioned pairs, stored in both directions
+	rules     []rule
+	nextRule  int
+	stats     Stats
+	trace     func(format string, args ...any)
 }
 
 func New(seed int64) *Network { panic("TODO(tiffany)") }
