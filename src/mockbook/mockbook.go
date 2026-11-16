@@ -85,6 +85,7 @@ func (s *Service) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
 	}
 	for r, n := range need {
 		if s.capacity[r]-s.booked[r]-s.onHold[r] < n {
+			s.status[tx] = aborted // a no vote means abort, so a repeat says no again
 			return proto.VoteNo
 		}
 	}
