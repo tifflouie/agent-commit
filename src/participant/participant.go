@@ -91,6 +91,7 @@ func New(o Options) (*Participant, error) {
 		p.resend = 50 * time.Millisecond
 	}
 	if err := o.Log.Replay(p.replay); err != nil {
+		o.Transport.Close() // the node never starts, so take it off the network
 		return nil, fmt.Errorf("participant %s: replay: %w", o.ID, err)
 	}
 	// Re-take the locks of every transaction still waiting for its decision

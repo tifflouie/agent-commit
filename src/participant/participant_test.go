@@ -532,16 +532,26 @@ func TestLogFailureStopsTheNode(t *testing.T) {
 }
 
 // A log that can't be read back makes New fail instead of starting with a
-// wrong picture of what was promised.
+// wrong picture of what was promised, and closes the endpoint it was given
+// so the node doesn't stay on the network.
 func TestCorruptLogFailsNew(t *testing.T) {
 	for _, rec := range []string{`not json`, `{"k":"BOGUS","tx":1}`} {
 		log := memlog.New()
 		log.Append([]byte(rec))
 		net := simnet.NewTest(t, simnet.Faults{})
-		_, err := New(Options{ID: "p1", Coordinator: "coord", Transport: net.Endpoint("p1"),
+		ep := net.Endpoint("p1")
+		_, err := New(Options{ID: "p1", Coordinator: "coord", Transport: ep,
 			Log: log, Handler: mockbook.New(nil), Config: testConfig})
 		if err == nil {
 			t.Fatalf("New with log record %q: want an error", rec)
+		}
+		select {
+		case _, open := <-ep.Recv():
+			if open {
+				t.Fatalf("New with log record %q: unexpected message on its endpoint", rec)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("New with log record %q left the endpoint open", rec)
 		}
 	}
 }
