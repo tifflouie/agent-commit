@@ -53,10 +53,12 @@ type txn struct {
 	decision  proto.Decision
 	logged    bool // DECISION record written
 	done      bool // decision applied through the Handler
+	inDoubt   bool // voted yes before a restart; resolved with MsgQuery
 }
 
 type Participant struct {
-	o Options
+	o      Options
+	resend time.Duration
 
 	// Owned by the event loop, and by New before the loop starts.
 	txs   map[proto.TxID]*txn
@@ -72,19 +74,34 @@ type Participant struct {
 	stopOnce sync.Once
 }
 
-// New replays the log, finishes any decision a crash interrupted, and only
-// then starts accepting messages.
+// New replays the log, restores prepared transactions and re-takes their
+// locks from the logged resource IDs, and only then starts accepting
+// messages. In-doubt transactions are resolved by sending MsgQuery.
 func New(o Options) (*Participant, error) {
 	p := &Participant{
 		o:        o,
+		resend:   o.Config.ResendInterval,
 		txs:      make(map[proto.TxID]*txn),
 		locks:    make(map[proto.ResourceID]proto.TxID),
 		outcomes: make(map[proto.TxID]proto.Decision),
 		quit:     make(chan struct{}),
 		exited:   make(chan struct{}),
 	}
+	if p.resend <= 0 {
+		p.resend = 50 * time.Millisecond
+	}
 	if err := o.Log.Replay(p.replay); err != nil {
 		return nil, fmt.Errorf("participant %s: replay: %w", o.ID, err)
+	}
+	// Re-take the locks of every transaction still waiting for its decision
+	// before handling any message (TA 1).
+	for tx, t := range p.txs {
+		if t.phase == voted {
+			t.inDoubt = true
+			for _, r := range t.resources {
+				p.locks[r] = tx
+			}
+		}
 	}
 	go p.run()
 	return p, nil
@@ -179,6 +196,8 @@ func (p *Participant) run() {
 	}()
 
 	p.finishRecovery()
+	tick := time.NewTicker(p.resend)
+	defer tick.Stop()
 	for {
 		select {
 		case <-p.quit:
@@ -193,6 +212,8 @@ func (p *Participant) run() {
 			case proto.MsgDecision:
 				p.onDecision(m)
 			}
+		case <-tick.C:
+			p.sendQueries()
 		}
 	}
 }
@@ -213,6 +234,7 @@ func (p *Participant) finishRecovery() {
 			p.setOutcome(tx, proto.DecisionAbort)
 		}
 	}
+	p.sendQueries()
 }
 
 func (p *Participant) onPrepare(m proto.Message) {
@@ -294,6 +316,16 @@ func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 	p.unlock(tx, t.resources)
 	p.setOutcome(tx, t.decision)
 	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
+}
+
+// sendQueries asks the coordinator about every transaction that was waiting
+// for its decision when this node restarted.
+func (p *Participant) sendQueries() {
+	for tx, t := range p.txs {
+		if t.inDoubt && t.phase == voted {
+			p.send(proto.Message{Type: proto.MsgQuery, To: p.o.Coordinator, Tx: tx})
+		}
+	}
 }
 
 // lock takes every resource for tx, or none if another transaction holds one
