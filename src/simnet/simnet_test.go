@@ -432,8 +432,42 @@ func TestNetworkClose(t *testing.T) {
 	if _, ok := <-late.Recv(); ok {
 		t.Fatal("endpoint opened after Close has an open inbox")
 	}
-	if s := waitIdle(t, n); s.Delivered != 0 {
-		t.Fatalf("stats = %+v, want nothing delivered", s)
+	s := waitIdle(t, n)
+	checkBalance(t, s)
+	if s.Delivered != 0 || s.Undeliverable != 1 {
+		t.Fatalf("stats = %+v, want the in-flight message undeliverable", s)
+	}
+}
+
+// Messages a node never read before closing count as Undeliverable, not
+// Delivered, whether it closes by crashing or by being restarted.
+func TestUnreadMessagesCountAsLostOnClose(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		read  int
+		close func(n *Network, b proto.Transport)
+	}{
+		{"close before reading", 0, func(n *Network, b proto.Transport) { b.Close() }},
+		{"close after reading 2", 2, func(n *Network, b proto.Transport) { b.Close() }},
+		{"restart after reading 2", 2, func(n *Network, b proto.Transport) { n.Endpoint("b") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := NewTest(t, Faults{})
+			eps := open(n, "a", "b")
+			a, b := eps[0], eps[1]
+			for i := 0; i < 5; i++ {
+				a.Send(prep("b", i))
+			}
+			recvN(t, b, tc.read)
+			tc.close(n, b)
+
+			s := n.Stats()
+			checkBalance(t, s)
+			if s.Delivered != tc.read || s.Undeliverable != 5-tc.read {
+				t.Fatalf("read %d of 5 then closed: stats = %+v, want Delivered %d, Undeliverable %d",
+					tc.read, s, tc.read, 5-tc.read)
+			}
+		})
 	}
 }
 

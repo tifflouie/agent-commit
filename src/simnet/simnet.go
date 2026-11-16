@@ -1,21 +1,6 @@
 // Package simnet is the in-memory, fault-injecting network. Every random
-// choice comes from one seed; tests print Seed() on failure. When
+// choice comes from one seeded RNG; tests print Seed() on failure. When
 // duplicating a message, deep-copy Ops. Owner: Tiffany.
-//
-// Each directed link (from, to) draws from its own random stream derived from
-// the seed, so the k-th message on a link always meets the same fate (dropped
-// or not, duplicated or not, its delays) no matter how goroutines sending on
-// other links interleave. Timing comes from the real clock, so two runs with
-// the same seed see the same faults on each link but can still schedule
-// differently.
-//
-// Typical test setup:
-//
-//	net := simnet.NewTest(t, simnet.Faults{Drop: 0.1, Dup: 0.1, MaxDelay: 5 * time.Millisecond})
-//	coord := net.Endpoint("coord")
-//	p1 := net.Endpoint("p1")
-//	net.Partition([]proto.NodeID{"coord"}, []proto.NodeID{"p1"})
-//	net.Heal()
 package simnet
 
 import (
@@ -32,7 +17,7 @@ import (
 type Faults struct {
 	Drop     float64       // probability a message is dropped
 	Dup      float64       // probability a message is delivered twice
-	MaxDelay time.Duration // each delivery waits a random [0, MaxDelay); this also reorders messages
+	MaxDelay time.Duration // each delivery waits a random [0, MaxDelay); this also reorders
 }
 
 func (f Faults) validate() {
@@ -47,14 +32,35 @@ func (f Faults) validate() {
 type Stats struct {
 	Sent          int // Sends from open endpoints
 	Duplicated    int // extra copies created by Faults.Dup
-	Delivered     int // copies placed in the receiver's inbox
+	Delivered     int // copies in the receiver's inbox, or already read from it
 	Dropped       int // messages lost to Faults.Drop or a DropIf rule
 	Blocked       int // copies lost to a partition, at send time or on arrival
-	Undeliverable int // copies that arrived while the receiver was closed or never opened
+	Undeliverable int // copies lost because the receiver was down, closed before reading them, or the network closed
 	InFlight      int // copies still waiting out their delay
 }
 
-// Network is the simulated network. All methods are safe for concurrent use.
+type link struct{ from, to proto.NodeID }
+
+type rule struct {
+	id    int
+	match func(m proto.Message) bool
+}
+
+type endpoint struct {
+	net *Network
+	id  proto.NodeID
+
+	mu     sync.Mutex
+	closed bool
+	queue  []proto.Message
+
+	wake    chan struct{} // nudges pump when the queue grows
+	out     chan proto.Message
+	done    chan struct{} // closed by shutdown
+	stopped chan struct{} // closed when pump exits
+	once    sync.Once
+}
+
 type Network struct {
 	seed int64
 
@@ -68,13 +74,6 @@ type Network struct {
 	nextRule  int
 	stats     Stats
 	trace     func(format string, args ...any)
-}
-
-type link struct{ from, to proto.NodeID }
-
-type rule struct {
-	id    int
-	match func(m proto.Message) bool
 }
 
 // New returns a fault-free network whose random choices all derive from seed.
@@ -215,6 +214,62 @@ func (n *Network) Close() {
 	}
 }
 
+func newEndpoint(n *Network, id proto.NodeID) *endpoint {
+	e := &endpoint{
+		net:     n,
+		id:      id,
+		wake:    make(chan struct{}, 1),
+		out:     make(chan proto.Message),
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	go e.pump()
+	return e
+}
+
+func (e *endpoint) shutdown() {
+	e.once.Do(func() {
+		e.mu.Lock()
+		e.closed = true // enqueue turns away anything new
+		e.mu.Unlock()
+		close(e.done)
+		<-e.stopped // pump is gone, so nothing more reaches Recv
+
+		// Whatever is still queued was counted as Delivered when it arrived,
+		// but the node never read it: move it to Undeliverable.
+		e.mu.Lock()
+		lost := len(e.queue)
+		e.queue = nil
+		e.mu.Unlock()
+		if lost > 0 {
+			n := e.net
+			n.mu.Lock()
+			n.stats.Delivered -= lost
+			n.stats.Undeliverable += lost
+			n.tracef("%s closed with %d unread messages", e.id, lost)
+			n.mu.Unlock()
+		}
+	})
+	<-e.stopped
+}
+
+func (e *endpoint) isClosed() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// tracef logs through the trace function, if any. Callers hold n.mu, which
+// keeps a late timer from logging after Close (and after the test ends).
+func (n *Network) tracef(format string, args ...any) {
+	if n.trace != nil {
+		n.trace("simnet: "+format, args...)
+	}
+}
+
 func (n *Network) send(from *endpoint, m proto.Message) {
 	m.From = from.id // a node can't send as someone else
 	n.mu.Lock()
@@ -277,24 +332,6 @@ func (n *Network) send(from *endpoint, m proto.Message) {
 	}
 }
 
-func (n *Network) deliver(m proto.Message) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.stats.InFlight--
-	switch ep := n.endpoints[m.To]; {
-	case n.closed:
-	case n.cut[link{m.From, m.To}]:
-		n.stats.Blocked++
-		n.tracef("%s blocked by partition in flight", describe(m))
-	case ep == nil || !ep.enqueue(m):
-		n.stats.Undeliverable++
-		n.tracef("%s undeliverable, %s is down", describe(m), m.To)
-	default:
-		n.stats.Delivered++
-		n.tracef("%s delivered", describe(m))
-	}
-}
-
 func (n *Network) delay(u float64) time.Duration {
 	return time.Duration(u * float64(n.faults.MaxDelay))
 }
@@ -324,11 +361,22 @@ func (n *Network) matchRule(m proto.Message) bool {
 	return false
 }
 
-// tracef logs through the trace function, if any. Callers hold n.mu, which
-// keeps a late timer from logging after Close (and after the test ends).
-func (n *Network) tracef(format string, args ...any) {
-	if n.trace != nil {
-		n.trace("simnet: "+format, args...)
+func (n *Network) deliver(m proto.Message) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.stats.InFlight--
+	switch ep := n.endpoints[m.To]; {
+	case n.closed:
+		n.stats.Undeliverable++
+	case n.cut[link{m.From, m.To}]:
+		n.stats.Blocked++
+		n.tracef("%s blocked by partition in flight", describe(m))
+	case ep == nil || !ep.enqueue(m):
+		n.stats.Undeliverable++
+		n.tracef("%s undeliverable, %s is down", describe(m), m.To)
+	default:
+		n.stats.Delivered++
+		n.tracef("%s delivered", describe(m))
 	}
 }
 
@@ -368,38 +416,6 @@ func describe(m proto.Message) string {
 	return fmt.Sprintf("%s->%s tx %d %s", m.From, m.To, m.Tx, what)
 }
 
-// endpoint is one node's proto.Transport. Its inbox is unbounded, so Send
-// never blocks on a slow receiver.
-type endpoint struct {
-	net *Network
-	id  proto.NodeID
-
-	mu     sync.Mutex
-	closed bool
-	queue  []proto.Message
-
-	wake    chan struct{} // nudges pump when the queue grows
-	out     chan proto.Message
-	done    chan struct{} // closed by shutdown
-	stopped chan struct{} // closed when pump exits
-	once    sync.Once
-}
-
-var _ proto.Transport = (*endpoint)(nil)
-
-func newEndpoint(n *Network, id proto.NodeID) *endpoint {
-	e := &endpoint{
-		net:     n,
-		id:      id,
-		wake:    make(chan struct{}, 1),
-		out:     make(chan proto.Message),
-		done:    make(chan struct{}),
-		stopped: make(chan struct{}),
-	}
-	go e.pump()
-	return e
-}
-
 // Send hands m to the network addressed to m.To, with m.From set to this
 // node. It never blocks; m may be dropped, duplicated, or delayed. After
 // Close it does nothing.
@@ -420,26 +436,6 @@ func (e *endpoint) Close() {
 	}
 	n.mu.Unlock()
 	e.shutdown()
-}
-
-func (e *endpoint) shutdown() {
-	e.once.Do(func() {
-		e.mu.Lock()
-		e.closed = true
-		e.queue = nil
-		e.mu.Unlock()
-		close(e.done)
-	})
-	<-e.stopped
-}
-
-func (e *endpoint) isClosed() bool {
-	select {
-	case <-e.done:
-		return true
-	default:
-		return false
-	}
 }
 
 // enqueue adds m to the inbox without blocking. It reports false if the
@@ -468,18 +464,22 @@ func (e *endpoint) pump() {
 		if len(e.queue) == 0 {
 			e.mu.Unlock()
 			select {
-			case <-e.wake:
+			case <-e.wake: // a message was added: go check the queue
 				continue
-			case <-e.done:
+			case <-e.done: // shut down: exit
 				return
 			}
 		}
 		m := e.queue[0]
-		e.queue[0] = proto.Message{}
-		e.queue = e.queue[1:]
 		e.mu.Unlock()
 		select {
 		case e.out <- m:
+			// Remove m only after the node has it, so a message still being
+			// handed over when the endpoint closes is counted as lost.
+			e.mu.Lock()
+			e.queue[0] = proto.Message{}
+			e.queue = e.queue[1:]
+			e.mu.Unlock()
 		case <-e.done:
 			return
 		}
