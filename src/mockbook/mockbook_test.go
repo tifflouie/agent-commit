@@ -2,6 +2,7 @@ package mockbook
 
 import (
 	"reflect"
+	"sync"
 	"testing"
 
 	"p3/proto"
@@ -121,5 +122,23 @@ func TestProtocolBugsAreErrors(t *testing.T) {
 	s.Commit(3)
 	if err := s.Abort(3); err == nil {
 		t.Fatal("Abort after Commit: want an error")
+	}
+}
+
+func TestConcurrentPreparesNeverOverbook(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 5})
+	var wg sync.WaitGroup
+	for tx := proto.TxID(1); tx <= 50; tx++ {
+		wg.Add(1)
+		go func(tx proto.TxID) {
+			defer wg.Done()
+			if s.Prepare(tx, ops("seat")) == proto.VoteYes {
+				s.Commit(tx)
+			}
+		}(tx)
+	}
+	wg.Wait()
+	if got := s.Bookings("seat"); got != 5 {
+		t.Fatalf("Bookings = %d with capacity 5, want exactly 5", got)
 	}
 }
