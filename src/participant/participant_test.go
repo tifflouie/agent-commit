@@ -282,6 +282,28 @@ func TestLockConflictVotesNo(t *testing.T) {
 	r.expectVote(3, proto.VoteYes) // lock released after the decision
 }
 
+// Durability: killed after logging a yes vote but before sending it. After
+// restart it is still prepared, holds its locks, asks the coordinator, and
+// finishes with the coordinator's decision.
+func TestCrashAfterVoteLogStaysPrepared(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 2})
+	r.hooks.Arm(crash.PartAfterVoteLog)
+	r.prepare(1, "seat")
+	r.waitDead(crash.PartAfterVoteLog)
+	r.expectNone(proto.MsgVote, 1)
+
+	r.restart()
+	r.expect(proto.MsgQuery, 1) // recovery asks what happened
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteNo) // tx 1's lock was re-taken before any message
+	r.decide(1, proto.DecisionCommit)
+	r.expect(proto.MsgAck, 1)
+	r.checkOutcome(1, proto.DecisionCommit)
+	if got := r.book.Bookings("seat"); got != 1 {
+		t.Fatalf("Bookings = %d, want 1", got)
+	}
+}
+
 // Durability (TA 1's double-booking case): killed after Commit is applied
 // but before DONE is logged. After restart it books exactly once.
 func TestCrashAfterCommitApplyBooksOnce(t *testing.T) {
