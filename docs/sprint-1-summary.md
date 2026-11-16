@@ -70,6 +70,12 @@ We have not started the demo application. We plan to have a minimal working dash
 
 | **Goal** | **Owner** |
 |---|---|
+| Cooperative termination protocol | Su |
+| Benchmarks for blocking participants after a coordinator crash, with and without cooperative termination | Su |
+| Consistency, Isolation, Idempotency, and Deadlock freedom tests | Tiffany |
+| Lock manager for concurrent transactions | Tiffany |
+| Crash tests on every names point in the protocol | Both |
+| Minimal demo | Both |
 
 ## 8. Risks and questions for course staff
 
