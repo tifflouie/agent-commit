@@ -20,6 +20,8 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 | Test Atomicity, Durability, and Completion | Done |
 | Choose benchmark metrics | Done |
 
+*For any goal not done, say briefly why and what you will do about it.*
+
 ## 2. Core component (Goal 1)
 
 *In 1-2 paragraphs, explain the current status of your core component. Some things you should highlight are the following:*
@@ -27,6 +29,10 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 - *What design decisions did you make, and why?*
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
+
+The participant wraps a Handler and runs on one event loop. We use no-wait locks ensure that if another transaction already holds a resource, the participant votes no instead of waiting. When the coordinator sends a Prepare message to the participants, each participant locks its resources, checks their availability, and fsyncs PREPARED before voting. When the coordinator makes a decision, each participant logs the decision, applies it, marks it as DONE, and acks. Note that if a message is sent multiple times, the receiver will send the same answer but will not apply it twice. One design choice we made is that when a participant restarts after a crash and if it looks at its log and see that it previously voted yes but has no decision, it sets the transaction's state to in-doubt, re-takes its locks, and asks the coordinator for the final decision. One change we made to our specification is that we divided our Handler into Resources and Prepare so that we lock the resources before checking availability, which keeps us from overbooking. We also check the Tp timeout when Prepare returns, to abort transactions that are taking too long.
+
+Our next steps include adding cooperative termination, so that an in-doubt participant can ask the other participants for the decision when the coordinator is down. We will also expand our testing to more than one transaction at a time.
 
 ## 3. Correctness testing (Goal 2)
 
