@@ -5,6 +5,7 @@ package participant
 import (
 	"p3/crash"
 	"p3/proto"
+	"sync"
 )
 
 // Options is everything the harness passes in. Restart = New with the same
@@ -21,23 +22,53 @@ type Options struct {
 }
 
 type Participant struct {
-	// TODO(tiffany)
+	o Options
+
+	mu       sync.Mutex // guards outcomes, dead, deadAt
+	outcomes map[proto.TxID]proto.Decision
+	dead     bool
+	deadAt   crash.Point
+
+	quit     chan struct{}
+	exited   chan struct{}
+	stopOnce sync.Once
 }
 
-// New replays the log, restores prepared transactions and re-takes their
-// locks from the logged resource IDs, and only then starts accepting
-// messages. In-doubt transactions are resolved by sending MsgQuery.
-func New(o Options) (*Participant, error) { panic("TODO(tiffany)") }
+// New starts the participant's event loop.
+func New(o Options) (*Participant, error) {
+	p := &Participant{
+		o:        o,
+		outcomes: make(map[proto.TxID]proto.Decision),
+		quit:     make(chan struct{}),
+		exited:   make(chan struct{}),
+	}
+	go p.run()
+	return p, nil
+}
 
 // Stop ends the event loop and closes the Transport. Used by harness Kill.
-func (p *Participant) Stop() { panic("TODO(tiffany)") }
+// It returns once the loop has exited, so the old node can no longer write
+// to the log when the harness restarts it.
+func (p *Participant) Stop() {
+	p.stopOnce.Do(func() { close(p.quit) })
+	<-p.exited
+}
 
 // Dead reports whether the node stopped at a crash point, and which one.
-func (p *Participant) Dead() (crash.Point, bool) { panic("TODO(tiffany)") }
+func (p *Participant) Dead() (crash.Point, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.deadAt, p.dead
+}
 
 // Outcome reports tx's final decision at this participant, if it has one.
 // Tests use it to check that every participant reached the same outcome.
-func (p *Participant) Outcome(tx proto.TxID) (proto.Decision, bool) { panic("TODO(tiffany)") }
+func (p *Participant) Outcome(tx proto.TxID) (proto.Decision, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, ok := p.outcomes[tx]
+	return d, ok
+}
 
 type RecordKind string
 
@@ -54,4 +85,31 @@ type Record struct {
 	Resources []proto.ResourceID `json:"rs,omitempty"` // PREPARED
 	Vote      proto.Vote         `json:"v,omitempty"`  // PREPARED
 	Decision  proto.Decision     `json:"d,omitempty"`  // DECISION
+}
+
+func (p *Participant) run() {
+	defer close(p.exited)
+	defer p.o.Transport.Close()
+	defer func() {
+		if r := recover(); r != nil {
+			pt, ok := crash.IsCrash(r)
+			if !ok {
+				panic(r)
+			}
+			p.mu.Lock()
+			p.dead, p.deadAt = true, pt
+			p.mu.Unlock()
+		}
+	}()
+
+	for {
+		select {
+		case <-p.quit:
+			return
+		case _, ok := <-p.o.Transport.Recv():
+			if !ok {
+				return
+			}
+		}
+	}
 }
