@@ -236,6 +236,38 @@ func TestCommitForUnknownTxIsNotAcked(t *testing.T) {
 	r.expectNone(proto.MsgAck, 7)
 }
 
+type slowHandler struct {
+	proto.Handler
+	delay time.Duration
+}
+
+func (h slowHandler) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
+	time.Sleep(h.delay)
+	return h.Handler.Prepare(tx, ops)
+}
+
+// Tp: if the yes vote can't go out within Tp of the Prepare, the participant
+// votes no and aborts on its own, releasing the hold.
+func TestSlowPrepareAbortsAfterTp(t *testing.T) {
+	r := &rig{t: t, net: simnet.NewTest(t, simnet.Faults{}), log: memlog.New(),
+		book: mockbook.New(map[proto.ResourceID]int{"seat": 1}), hooks: &crash.Hooks{}}
+	r.handler = slowHandler{r.book, 2 * testConfig.Tp}
+	r.coord = r.net.Endpoint("coord")
+	r.start()
+	t.Cleanup(r.p.Stop)
+
+	sent := time.Now()
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteNo)
+	if waited := time.Since(sent); waited > 3*testConfig.Tp {
+		t.Fatalf("aborted after %v, want within 3×Tp", waited)
+	}
+	r.checkOutcome(1, proto.DecisionAbort)
+	if v := r.book.Prepare(99, [][]byte{[]byte("seat")}); v != proto.VoteYes {
+		t.Fatal("the late hold was not released")
+	}
+}
+
 // No-wait locking: while tx 1 holds the seat's lock, tx 2 votes no even
 // though a second unit is free.
 func TestLockConflictVotesNo(t *testing.T) {
