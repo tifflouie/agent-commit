@@ -180,7 +180,9 @@ func (p *Participant) onPrepare(m proto.Message) {
 	t := &txn{vote: vote, resources: rs}
 	p.txs[m.Tx] = t
 
+	p.o.Hooks.Hit(crash.PartBeforeVoteLog)
 	p.append(Record{Kind: RecPrepared, Tx: m.Tx, Resources: rs, Vote: vote})
+	p.o.Hooks.Hit(crash.PartAfterVoteLog)
 
 	if vote == proto.VoteYes {
 		t.phase = voted
@@ -229,6 +231,7 @@ func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 		if err := p.o.Handler.Commit(tx); err != nil {
 			p.fail("handler-commit", err) // VoteYes promised Commit would succeed
 		}
+		p.o.Hooks.Hit(crash.PartAfterCommitApply)
 	} else {
 		p.handlerAbort(tx)
 	}
