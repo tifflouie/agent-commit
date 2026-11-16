@@ -56,6 +56,13 @@ We have not started the demo application. We plan to have a minimal working dash
 
 | **Partner** | **Main contributions this sprint** |
 |---|---|
+| Tiffany | Participant library (Handles locks, Tp, crash points, recovery) |
+| Tiffany | Fault-injecting simulation network (simnet), mock booking service (mockbook)|
+| Tiffany | Tp system tests |
+| Su | WAL, coordinator, client library |
+| Su | Benchmarks and performance evaluation |
+| Su | Cluster harness and system tests |
+| Both | Shared interfaces and reviewed each other's PRs |
 
 ## 7. Goals for the next sprint
 
