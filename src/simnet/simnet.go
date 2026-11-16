@@ -264,9 +264,20 @@ func (e *endpoint) isClosed() bool {
 
 // tracef logs through the trace function, if any. Callers hold n.mu, which
 // keeps a late timer from logging after Close (and after the test ends).
+// Its arguments are evaluated even when tracing is off, so on the per-message
+// path use traceMsg instead.
 func (n *Network) tracef(format string, args ...any) {
 	if n.trace != nil {
 		n.trace("simnet: "+format, args...)
+	}
+}
+
+// traceMsg logs what happened to m. It formats nothing unless tracing is on,
+// so Send and delivery pay nothing for tracing in tests and benchmarks.
+// Callers hold n.mu.
+func (n *Network) traceMsg(m proto.Message, event string) {
+	if n.trace != nil {
+		n.trace("simnet: %s %s", describe(m), event)
 	}
 }
 
@@ -287,17 +298,17 @@ func (n *Network) send(from *endpoint, m proto.Message) {
 	switch {
 	case n.matchRule(m):
 		n.stats.Dropped++
-		n.tracef("%s dropped by rule", describe(m))
+		n.traceMsg(m, "dropped by rule")
 		n.mu.Unlock()
 		return
 	case n.cut[link{m.From, m.To}]:
 		n.stats.Blocked++
-		n.tracef("%s blocked by partition", describe(m))
+		n.traceMsg(m, "blocked by partition")
 		n.mu.Unlock()
 		return
 	case dropRoll < n.faults.Drop:
 		n.stats.Dropped++
-		n.tracef("%s dropped", describe(m))
+		n.traceMsg(m, "dropped")
 		n.mu.Unlock()
 		return
 	}
@@ -311,7 +322,9 @@ func (n *Network) send(from *endpoint, m proto.Message) {
 		delays = append(delays, n.delay(d2))
 		n.stats.Duplicated++
 	}
-	n.tracef("%s sent, delays %v", describe(m), delays)
+	if n.trace != nil { // guard so the delays aren't formatted when tracing is off
+		n.tracef("%s sent, delays %v", describe(m), delays)
+	}
 
 	var now []proto.Message
 	for i := range copies {
@@ -370,13 +383,13 @@ func (n *Network) deliver(m proto.Message) {
 		n.stats.Undeliverable++
 	case n.cut[link{m.From, m.To}]:
 		n.stats.Blocked++
-		n.tracef("%s blocked by partition in flight", describe(m))
+		n.traceMsg(m, "blocked by partition in flight")
 	case ep == nil || !ep.enqueue(m):
 		n.stats.Undeliverable++
-		n.tracef("%s undeliverable, %s is down", describe(m), m.To)
+		n.traceMsg(m, "undeliverable, receiver is down")
 	default:
 		n.stats.Delivered++
-		n.tracef("%s delivered", describe(m))
+		n.traceMsg(m, "delivered")
 	}
 }
 
