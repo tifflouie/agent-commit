@@ -432,10 +432,46 @@ func TestNetworkClose(t *testing.T) {
 	if _, ok := <-late.Recv(); ok {
 		t.Fatal("endpoint opened after Close has an open inbox")
 	}
-	s := waitIdle(t, n)
+	s := n.Stats() // final as soon as Close returns, no waiting
 	checkBalance(t, s)
-	if s.Delivered != 0 || s.Undeliverable != 1 {
+	if s.InFlight != 0 || s.Delivered != 0 || s.Undeliverable != 1 {
 		t.Fatalf("stats = %+v, want the in-flight message undeliverable", s)
+	}
+}
+
+// Close stops every pending delivery timer, so the counters are final the
+// moment Close returns and stay that way, even with senders racing Close.
+func TestCloseMakesStatsFinal(t *testing.T) {
+	n := NewTest(t, Faults{Dup: 0.5, MaxDelay: 50 * time.Millisecond})
+	ids := []proto.NodeID{"coord", "p1", "p2"}
+	eps := open(n, ids...)
+
+	var senders sync.WaitGroup
+	for _, ep := range eps {
+		senders.Add(1)
+		go func(ep proto.Transport) {
+			defer senders.Done()
+			for i := 0; i < 2000; i++ {
+				ep.Send(prep(ids[i%len(ids)], i))
+			}
+		}(ep)
+	}
+	time.Sleep(2 * time.Millisecond)
+	n.Close()
+
+	final := n.Stats()
+	checkBalance(t, final)
+	if final.InFlight != 0 {
+		t.Fatalf("InFlight = %d after Close, want 0: %+v", final.InFlight, final)
+	}
+	if final.Undeliverable == 0 {
+		t.Fatalf("expected some copies cut off by Close: %+v", final)
+	}
+
+	senders.Wait()                    // late Sends are no-ops
+	time.Sleep(60 * time.Millisecond) // past MaxDelay: any stopped timer would have fired by now
+	if later := n.Stats(); later != final {
+		t.Fatalf("stats changed after Close:\n at Close: %+v\n later:    %+v", final, later)
 	}
 }
 

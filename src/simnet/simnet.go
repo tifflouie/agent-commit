@@ -41,6 +41,9 @@ type Stats struct {
 
 type link struct{ from, to proto.NodeID }
 
+// pending is one delayed copy waiting on its timer.
+type pending struct{ timer *time.Timer }
+
 type rule struct {
 	id    int
 	match func(m proto.Message) bool
@@ -72,6 +75,7 @@ type Network struct {
 	cut       map[link]bool // partitioned pairs, stored in both directions
 	rules     []rule
 	nextRule  int
+	pending   map[*pending]struct{} // delayed copies whose timers haven't fired
 	stats     Stats
 	trace     func(format string, args ...any)
 }
@@ -84,6 +88,7 @@ func New(seed int64) *Network {
 		endpoints: make(map[proto.NodeID]*endpoint),
 		links:     make(map[link]*rand.Rand),
 		cut:       make(map[link]bool),
+		pending:   make(map[*pending]struct{}),
 	}
 }
 
@@ -193,8 +198,9 @@ func (n *Network) SetTrace(logf func(format string, args ...any)) {
 	n.mu.Unlock()
 }
 
-// Close shuts the network down: every endpoint is closed and messages in
-// flight are discarded.
+// Close shuts the network down: every endpoint is closed, and messages in
+// flight or unread are discarded and counted as Undeliverable. Pending
+// delivery timers are stopped, so Stats is final when Close returns.
 func (n *Network) Close() {
 	n.mu.Lock()
 	if n.closed {
@@ -203,6 +209,15 @@ func (n *Network) Close() {
 	}
 	n.closed = true
 	n.trace = nil
+	// Stop every delayed copy still waiting and count it as lost now, so the
+	// counters are final when Close returns. A timer that already fired is
+	// blocked on n.mu; fire sees it's no longer pending and does nothing.
+	for p := range n.pending {
+		p.timer.Stop()
+		n.stats.InFlight--
+		n.stats.Undeliverable++
+	}
+	n.pending = make(map[*pending]struct{})
 	eps := make([]*endpoint, 0, len(n.endpoints))
 	for _, ep := range n.endpoints {
 		eps = append(eps, ep)
@@ -326,23 +341,21 @@ func (n *Network) send(from *endpoint, m proto.Message) {
 		n.tracef("%s sent, delays %v", describe(m), delays)
 	}
 
-	var now []proto.Message
 	for i := range copies {
 		c := copies[i]
 		n.stats.InFlight++
 		if delays[i] <= 0 {
-			now = append(now, c)
+			// Arrives before Send returns, so a fault-free network is FIFO
+			// per sender. Done under n.mu, so a racing Close can't miss it.
+			n.deliverLocked(c)
 			continue
 		}
-		time.AfterFunc(delays[i], func() { n.deliver(c) })
+		// fire takes n.mu first, so it can't run before p.timer is set.
+		p := &pending{}
+		p.timer = time.AfterFunc(delays[i], func() { n.fire(p, c) })
+		n.pending[p] = struct{}{}
 	}
 	n.mu.Unlock()
-
-	// Zero-delay copies arrive before Send returns, so a fault-free network
-	// is FIFO per sender.
-	for _, c := range now {
-		n.deliver(c)
-	}
 }
 
 func (n *Network) delay(u float64) time.Duration {
@@ -374,9 +387,20 @@ func (n *Network) matchRule(m proto.Message) bool {
 	return false
 }
 
-func (n *Network) deliver(m proto.Message) {
+// fire runs when a delayed copy's timer goes off.
+func (n *Network) fire(p *pending, m proto.Message) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if _, ok := n.pending[p]; !ok {
+		return // Close already stopped this copy and counted it
+	}
+	delete(n.pending, p)
+	n.deliverLocked(m)
+}
+
+// deliverLocked hands a copy to its receiver's inbox, or counts why it
+// couldn't. It never blocks. Callers hold n.mu.
+func (n *Network) deliverLocked(m proto.Message) {
 	n.stats.InFlight--
 	switch ep := n.endpoints[m.To]; {
 	case n.closed:
