@@ -5,11 +5,13 @@
 // locks and crash points (crash.Hooks.Hit) panic on that goroutine, where the
 // loop recovers them.
 //
-// On Prepare: Handler.Resources, Handler.Prepare, log PREPARED, send the
-// vote. A no vote decides the transaction here: call Handler.Abort.
+// On Prepare: Handler.Resources, take the locks (no-wait: if another
+// transaction holds one, vote no), Handler.Prepare, log PREPARED, send the
+// vote. A no vote decides the transaction here: release the locks and call
+// Handler.Abort.
 //
-// On Decision: log DECISION, apply it through the Handler, log DONE, ack. A
-// repeated Decision is acked again without being reapplied.
+// On Decision: log DECISION, apply it through the Handler, log DONE, release
+// the locks, ack. A repeated Decision is acked again without being reapplied.
 package participant
 
 import (
@@ -54,7 +56,8 @@ type Participant struct {
 	o Options
 
 	// Owned by the event loop, and by New before the loop starts.
-	txs map[proto.TxID]*txn
+	txs   map[proto.TxID]*txn
+	locks map[proto.ResourceID]proto.TxID
 
 	mu       sync.Mutex // guards outcomes, dead, deadAt
 	outcomes map[proto.TxID]proto.Decision
@@ -71,6 +74,7 @@ func New(o Options) (*Participant, error) {
 	p := &Participant{
 		o:        o,
 		txs:      make(map[proto.TxID]*txn),
+		locks:    make(map[proto.ResourceID]proto.TxID),
 		outcomes: make(map[proto.TxID]proto.Decision),
 		quit:     make(chan struct{}),
 		exited:   make(chan struct{}),
@@ -164,7 +168,7 @@ func (p *Participant) onPrepare(m proto.Message) {
 
 	vote := proto.VoteNo
 	rs, err := p.o.Handler.Resources(m.Tx, m.Ops)
-	if err == nil {
+	if err == nil && p.lock(m.Tx, rs) {
 		vote = p.o.Handler.Prepare(m.Tx, m.Ops)
 	}
 	t := &txn{vote: vote, resources: rs}
@@ -175,7 +179,9 @@ func (p *Participant) onPrepare(m proto.Message) {
 	if vote == proto.VoteYes {
 		t.phase = voted
 	} else {
-		// A no vote decides the transaction here: tell the Handler to abort.
+		// A no vote decides the transaction here: release the locks and
+		// tell the Handler to abort.
+		p.unlock(m.Tx, rs)
 		p.handlerAbort(m.Tx)
 		t.phase, t.decision, t.done = decided, proto.DecisionAbort, true
 		p.setOutcome(m.Tx, proto.DecisionAbort)
@@ -210,7 +216,8 @@ func (p *Participant) onDecision(m proto.Message) {
 	}
 }
 
-// apply carries out a logged decision, logs DONE, and acks.
+// apply carries out a logged decision, logs DONE, releases the locks, and
+// acks.
 func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 	if t.decision == proto.DecisionCommit {
 		if err := p.o.Handler.Commit(tx); err != nil {
@@ -221,8 +228,31 @@ func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 	}
 	p.append(Record{Kind: RecDone, Tx: tx})
 	t.done = true
+	p.unlock(tx, t.resources)
 	p.setOutcome(tx, t.decision)
 	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
+}
+
+// lock takes every resource for tx, or none if another transaction holds one
+// (no-wait: the caller votes no).
+func (p *Participant) lock(tx proto.TxID, rs []proto.ResourceID) bool {
+	for _, r := range rs {
+		if holder, ok := p.locks[r]; ok && holder != tx {
+			return false
+		}
+	}
+	for _, r := range rs {
+		p.locks[r] = tx
+	}
+	return true
+}
+
+func (p *Participant) unlock(tx proto.TxID, rs []proto.ResourceID) {
+	for _, r := range rs {
+		if p.locks[r] == tx {
+			delete(p.locks, r)
+		}
+	}
 }
 
 func (p *Participant) handlerAbort(tx proto.TxID) {
