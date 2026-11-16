@@ -2,12 +2,15 @@
 // proposal, on a full cluster (coordinator, participants, mockbook) over
 // simnet. Owner: Su.
 //
-// Run everything (about 3 minutes on an M3 Pro, most of it setting up the
-// 100 in-flight transactions for BenchmarkRecovery):
+// The numbers in docs/benchmarks.md come from these two runs (about 7
+// minutes on an M3 Pro), summarized as the median of the runs:
 //
-//	go test -run '^$' -bench . -benchtime 50x ./bench/
+//	go test -run '^$' -bench 'CommitLatency|Throughput|Logging|Retry' -benchtime 2s -count 5 ./bench/
+//	go test -run '^$' -bench Recovery -benchtime 10x -count 3 ./bench/
 //
-// or one metric, e.g. -bench Throughput. Results are in docs/benchmarks.md.
+// To check that every benchmark still runs, without measuring anything:
+//
+//	go test -run '^$' -bench . -benchtime 1x ./bench/
 //
 // Each benchmark reports its metrics with b.ReportMetric, so the numbers show
 // up next to ns/op in the usual go test output and can be fed to benchstat.

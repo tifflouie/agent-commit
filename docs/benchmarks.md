@@ -6,16 +6,24 @@ code is in `src/bench/bench_test.go`. Each benchmark runs a full cluster
 
 ```
 cd src
-go test -run '^$' -bench . -benchtime 50x ./bench/
+go test -run '^$' -bench 'CommitLatency|Throughput|Logging|Retry' -benchtime 2s -count 5 ./bench/
+go test -run '^$' -bench Recovery -benchtime 10x -count 3 ./bench/
 ```
 
-Setup: Apple M3 Pro, macOS, Go `darwin/arm64`, 50 iterations per benchmark.
-`PrepareTimeout` is 1s and `ResendInterval` is 20ms, so a lost message is
-resent instead of aborting the transaction. Except where noted, logs are
-in-memory and there are no network faults.
+The two runs take about 7 minutes. Each number below is the median over the
+runs (5 for metrics 1–5, 3 for recovery). Where the runs spread out, the range
+is in brackets. To check that every benchmark still runs, without measuring
+anything:
 
-These are single runs on a laptop. Treat them as rough sizes, not final
-results.
+```
+go test -run '^$' -bench . -benchtime 1x ./bench/
+```
+
+**Setup:**
+- Apple M3 Pro (11 cores), macOS 14.5, Go 1.25.0 `darwin/arm64`.
+- `PrepareTimeout` is 1s and `ResendInterval` is 20ms, so a lost message is
+  resent instead of aborting the transaction.
+- Except where noted, logs are in-memory and there are no network faults.
 
 ## 1. Commit latency vs. participants
 
@@ -23,35 +31,51 @@ One client, one resource per transaction, so there are no lock conflicts.
 
 | Participants | p50 | p99 |
 |---|---|---|
-| 1 | 11 µs | 28 µs |
-| 2 | 32 µs | 100 µs |
-| 4 | 39 µs | 105 µs |
-| 8 | 37 µs | 164 µs |
+| 1 | 13 µs | 46 µs [36–50] |
+| 2 | 17 µs | 47 µs [35–90] |
+| 4 | 28 µs | 86 µs [66–173] |
+| 8 | 49 µs | 145 µs [110–171] |
 
-With in-memory logs and no network delay, this is the cost of the protocol's
-message rounds and event-loop handoffs. The median barely changes past 2
-participants because Prepares and votes go out in parallel. The p99 grows with
-the slowest of N votes.
+With in-memory logs and no network delay, latency is the cost of passing
+messages and events between goroutines. It grows roughly linearly with the
+number of participants. Each one adds a Stage call plus a Prepare, a Vote, a
+Decision and an Ack, and the coordinator handles every one of them on its
+single event loop.
 
 ## 2–3. Throughput and abort rate vs. clients
 
-3 participants. Low contention: each transaction picks one of 1024 resources.
-High contention: every transaction uses the same resource.
+3 participants. Low contention: each transaction picks one of 1024 resources at
+random. High contention: every transaction uses the same resource.
 
 | Clients | Low: commits/s | Low: abort % | High: commits/s | High: abort % |
 |---|---|---|---|---|
-| 1 | 56,219 | 0 | 52,754 | 0 |
-| 4 | 60,615 | 0 | 12,036 | 70 |
-| 16 | 54,742 | 0 | 4,572 | 92 |
-| 64 | 52,950 | 0 | 1,969 | 96 |
+| 1 | 41,100 | 0 | 42,000 | 0 |
+| 4 | 44,000 | 0.2 | 12,600 | 71.7 |
+| 16 | 43,500 | 1.3 | 2,770 | 93.6 |
+| 64 | 37,900 | 5.7 | 655 | 98.5 |
 
-- **Low contention.** Throughput stays flat at about 55k commits/s however many
-  clients there are. The coordinator's single event loop is the bottleneck,
-  not the participants.
-- **High contention.** No-wait locking turns almost every conflict into an
-  abort: 96% abort with 64 clients. This is the price of deadlock freedom
-  (property 6). Wait-die or wound-wait would abort less by letting some
-  transactions wait. The participant uses no-wait.
+**Throughput is flat as clients are added.** One client's rate matches commit
+latency: 41k/s is about 1 / 24 µs, at 3 participants. A CPU profile of
+`clients=16` at low contention shows what limits it:
+
+- About 95% of CPU samples are the Go scheduler waiting for work, and the
+  protocol code is under 10%. The CPU is not saturated.
+- Almost all of each client's time is in `coord.do`, waiting its turn on the
+  coordinator's event loop.
+
+So the limit is the serialized handoffs through that one loop. Each
+transaction is 11 events there: Begin, 3 Stages, Commit, 3 Votes and 3 Acks.
+At about 44k transactions/s, that's about 2 µs per event, which is roughly
+the cost of waking a goroutine.
+
+**At high contention, no-wait locking turns almost every conflict into an
+abort,** reaching 98.5% at 64 clients. This is the price of deadlock freedom
+(property 6). Wait-die or wound-wait would abort less by letting some
+transactions wait. The participant uses no-wait.
+
+**Even at low contention, conflicts grow with clients.** With k clients, a new
+transaction finds one of the other k − 1 holding its resource about (k − 1)/1024 of
+the time. At 64 clients that predicts 6.2%, and we measured 5.7%.
 
 ## 4. Logging cost
 
@@ -59,17 +83,22 @@ High contention: every transaction uses the same resource.
 
 | Log | fsyncs/tx | p50 | p99 |
 |---|---|---|---|
-| in-memory | 0 | 34 µs | 53 µs |
-| wal (fsync on every Append) | 12 | 23.9 ms | 38.7 ms |
+| in-memory | 0 | 22 µs | 75 µs [54–97] |
+| wal (fsync on every Append) | 12 | 25.0 ms | 85 ms [34–287] |
 
 - **fsyncs per transaction.** Each transaction does 12 fsyncs:
   - the coordinator's BEGIN, DECISION and END (3);
   - each of the 3 participants' PREPARED, DECISION and DONE (9).
 - **Latency.** Three fsyncs are on `Commit`'s critical path: BEGIN, the
   participants' PREPARED records (written in parallel), and DECISION. On macOS
-  each fsync costs about 8ms, because Go's `File.Sync` uses `F_FULLFSYNC`
-  there. Durable logging makes commits about 700× slower. Batching appends
-  (group commit) is the obvious next step if we need throughput with the wal.
+  each fsync costs about 8 ms, because Go's `File.Sync` uses `F_FULLFSYNC`
+  there. On Linux, Tiffany measured the wal run at about 1.3 ms.
+- **Overall cost.** Durable logging makes commits about 1,000× slower on this
+  machine.
+- **Variability.** The wal p99 varies a lot between runs, because the fsync
+  tail does.
+- **Next step.** Batching appends (group commit) is the obvious fix if we need
+  throughput with the wal.
 
 ## 5. Retry overhead vs. message loss
 
@@ -77,15 +106,17 @@ High contention: every transaction uses the same resource.
 
 | Drop rate | msgs/tx | p50 | p99 | aborts |
 |---|---|---|---|---|
-| 0 | 12.0 | 30 µs | 67 µs | 0 |
-| 0.05 | 12.9 | 35 µs | 21.3 ms | 0 |
-| 0.10 | 14.1 | 93 µs | 41.6 ms | 0 |
-| 0.20 | 17.2 | 20.1 ms | 99.9 ms | 0 |
+| 0 | 12.0 | 21 µs | 48 µs | 0 |
+| 0.05 | 13.1 | 75 µs | 40 ms | 0 |
+| 0.10 | 14.3 | 128 µs | 59 ms [41–60] | 0 |
+| 0.20 | 16.8 | 20.0 ms | 119 ms [81–121] | 0 |
 
 - **Message count.** With no loss, a transaction costs 12 messages: Prepare,
   Vote, Decision and Ack to each of the 3 participants.
-- **Retries.** Each lost message costs one `ResendInterval` (20ms) and one
-  resend, so the tail latency grows in 20ms steps.
+- **What adds latency.** Only a lost Prepare or Vote delays `Commit`: each one
+  costs a `ResendInterval` (20ms), so the tail grows in 20ms steps. A lost
+  Decision or Ack adds a resend but no `Commit` latency, because `Commit`
+  returns once the decision is logged and sent.
 - **Completion.** No transaction aborted, because the long `PrepareTimeout`
   leaves time for retries (properties 5 and 7).
 
@@ -99,10 +130,10 @@ Outcomes are polled every 2ms.
 | In-flight | Recovery time |
 |---|---|
 | 1 | 14 ms |
-| 10 | 156 ms |
-| 100 | 1,640 ms |
+| 10 | 146 ms |
+| 100 | 1,666 ms |
 
-Recovery time grows linearly, at about 16ms per transaction. Replaying the
+Recovery time grows linearly, at about 16.5ms per transaction. Replaying the
 log is quick. Most of the time goes to fsyncs:
 
 - each participant writes DECISION and DONE for each transaction, one after
