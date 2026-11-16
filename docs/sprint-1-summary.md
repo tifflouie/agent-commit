@@ -48,6 +48,8 @@ In our network simulation (simnet), we simulated dropped, duplicated, delayed, a
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
 
+We have not started the demo application. We plan to have a minimal working dashboard in Sprint 2, which will show booking agents (flight, hotel, restaurant) as participants and crash controls, which we will use to demonstrate how our system handles faults during our presentation.
+
 ## 6. Who did what
 
 *Summarize each partner's main contributions this sprint.*
