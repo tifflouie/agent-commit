@@ -142,3 +142,26 @@ func TestConcurrentPreparesNeverOverbook(t *testing.T) {
 		t.Fatalf("Bookings = %d with capacity 5, want exactly 5", got)
 	}
 }
+
+func TestRepeatedPrepareAfterNoStaysNo(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 1})
+	s.Prepare(1, ops("seat")) // tx 1 holds the only seat
+	if v := s.Prepare(2, ops("seat")); v != proto.VoteNo {
+		t.Fatal("tx 2 should be refused while tx 1 holds the seat")
+	}
+	if err := s.Abort(1); err != nil { // the seat is free again
+		t.Fatal(err)
+	}
+	if v := s.Prepare(2, ops("seat")); v != proto.VoteNo {
+		t.Fatal("a repeated Prepare must repeat the earlier no")
+	}
+}
+
+func TestRepeatedPrepareHoldsOnce(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 2})
+	s.Prepare(1, ops("seat"))
+	s.Prepare(1, ops("seat")) // a repeat must not hold a second seat
+	if v := s.Prepare(2, ops("seat")); v != proto.VoteYes {
+		t.Fatal("tx 1's repeated Prepare held a second seat")
+	}
+}
