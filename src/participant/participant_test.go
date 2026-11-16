@@ -170,6 +170,12 @@ func (r *rig) checkRecords(want ...string) {
 	}
 }
 
+func TestUnknownResourceVotesNo(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.prepare(1, "spaceship")
+	r.expectVote(1, proto.VoteNo)
+}
+
 func TestStop(t *testing.T) {
 	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
 	r.p.Stop()
