@@ -7,7 +7,9 @@
 //
 // On Prepare: Handler.Resources, Handler.Prepare, log PREPARED, send the
 // vote. A no vote decides the transaction here: call Handler.Abort.
-
+//
+// On Decision: log DECISION, apply it through the Handler, log DONE, ack. A
+// repeated Decision is acked again without being reapplied.
 package participant
 
 import (
@@ -146,6 +148,8 @@ func (p *Participant) run() {
 			switch m.Type {
 			case proto.MsgPrepare:
 				p.onPrepare(m)
+			case proto.MsgDecision:
+				p.onDecision(m)
 			}
 		}
 	}
@@ -177,6 +181,48 @@ func (p *Participant) onPrepare(m proto.Message) {
 		p.setOutcome(m.Tx, proto.DecisionAbort)
 	}
 	p.send(proto.Message{Type: proto.MsgVote, To: m.From, Tx: m.Tx, Vote: vote})
+}
+
+func (p *Participant) onDecision(m proto.Message) {
+	t, ok := p.txs[m.Tx]
+	switch {
+	case !ok:
+		// No vote was ever logged for this tx (the Prepare was lost, or we
+		// crashed before logging it), so we never voted yes and the decision
+		// must be abort. Abort also releases a hold Prepare placed before a
+		// crash. A commit here would be a coordinator bug: don't ack it.
+		if m.Decision != proto.DecisionAbort {
+			return
+		}
+		p.handlerAbort(m.Tx)
+		p.txs[m.Tx] = &txn{phase: decided, vote: proto.VoteNo, decision: proto.DecisionAbort, done: true}
+		p.setOutcome(m.Tx, proto.DecisionAbort)
+		p.send(proto.Message{Type: proto.MsgAck, To: m.From, Tx: m.Tx})
+	case t.phase == voted:
+		p.append(Record{Kind: RecDecision, Tx: m.Tx, Decision: m.Decision})
+		t.phase, t.decision = decided, m.Decision
+		p.apply(m.Tx, t, m.From)
+	case t.decision == m.Decision:
+		// A resend or duplicate of a decision we already have: ack again.
+		p.send(proto.Message{Type: proto.MsgAck, To: m.From, Tx: m.Tx})
+	default:
+		// Commit for a tx we voted no on: a coordinator bug. Don't ack.
+	}
+}
+
+// apply carries out a logged decision, logs DONE, and acks.
+func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
+	if t.decision == proto.DecisionCommit {
+		if err := p.o.Handler.Commit(tx); err != nil {
+			p.fail("handler-commit", err) // VoteYes promised Commit would succeed
+		}
+	} else {
+		p.handlerAbort(tx)
+	}
+	p.append(Record{Kind: RecDone, Tx: tx})
+	t.done = true
+	p.setOutcome(tx, t.decision)
+	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
 }
 
 func (p *Participant) handlerAbort(tx proto.TxID) {
