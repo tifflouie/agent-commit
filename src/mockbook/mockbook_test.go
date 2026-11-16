@@ -71,3 +71,55 @@ func TestMultipleUnitsOfOneResource(t *testing.T) {
 		t.Fatalf("Bookings = %d, want 2", got)
 	}
 }
+
+func TestHoldBlocksOthersUntilAbort(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 1})
+	if v := s.Prepare(1, ops("seat")); v != proto.VoteYes {
+		t.Fatal("tx 1 should get the seat")
+	}
+	if v := s.Prepare(2, ops("seat")); v != proto.VoteNo {
+		t.Fatal("tx 2 should be refused while tx 1 holds the seat")
+	}
+	if err := s.Abort(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Abort(1); err != nil {
+		t.Fatalf("repeated Abort: %v", err)
+	}
+	if v := s.Prepare(3, ops("seat")); v != proto.VoteYes {
+		t.Fatal("seat should be free after tx 1 aborted")
+	}
+}
+
+func TestRepeatedPrepareRepeatsAnswer(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 1})
+	s.Prepare(1, ops("seat"))
+	if v := s.Prepare(1, ops("seat")); v != proto.VoteYes {
+		t.Fatal("repeated Prepare of a held tx should vote yes again")
+	}
+	s.Commit(1)
+	if got := s.Bookings("seat"); got != 1 {
+		t.Fatalf("repeated Prepare double-held: Bookings = %d", got)
+	}
+	s.Abort(2)
+	if v := s.Prepare(2, ops("seat")); v != proto.VoteNo {
+		t.Fatal("Prepare after Abort should vote no")
+	}
+}
+
+func TestProtocolBugsAreErrors(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 1})
+	if err := s.Commit(1); err == nil {
+		t.Fatal("Commit of a never-prepared tx: want an error")
+	}
+	s.Prepare(2, ops("seat"))
+	s.Abort(2)
+	if err := s.Commit(2); err == nil {
+		t.Fatal("Commit after Abort: want an error")
+	}
+	s.Prepare(3, ops("seat"))
+	s.Commit(3)
+	if err := s.Abort(3); err == nil {
+		t.Fatal("Abort after Commit: want an error")
+	}
+}
