@@ -9,6 +9,7 @@ import (
 
 	"p3/coord"
 	"p3/crash"
+	"p3/mockbook"
 	"p3/proto"
 	"p3/simnet"
 )
@@ -303,4 +304,84 @@ func TestCoordPartitionedThenRestarted(t *testing.T) {
 		t.Fatalf("decided %v, want the logged commit", d)
 	}
 	checkBooked(t, cl, cl.Parts, "seat", 1)
+}
+
+// ---- Tp ----
+
+// Tp is set well below PrepareTimeout so that a Tp abort shows up as a no
+// vote from the slow participant, not as the coordinator timing out first.
+var tpConfig = proto.Config{
+	PrepareTimeout: time.Second,
+	Tp:             100 * time.Millisecond,
+	ResendInterval: 20 * time.Millisecond,
+}
+
+// slowPrepare is a booking service whose Prepare takes delay, like one that
+// has to call a slow outside system before it can hold a seat.
+type slowPrepare struct {
+	*mockbook.Service
+	delay time.Duration
+}
+
+func (h slowPrepare) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
+	time.Sleep(h.delay)
+	return h.Service.Prepare(tx, ops)
+}
+
+// Tp at the system level: p2's booking service takes 2×Tp to prepare, so p2
+// gives up on its own and votes no. The abort comes from p2's vote, long
+// before the coordinator's PrepareTimeout, every participant aborts, and the
+// seat p2's late Prepare held is released.
+func TestTpAbortsSlowPrepare(t *testing.T) {
+	p2Book := mockbook.New(map[proto.ResourceID]int{"seat": 1})
+	cl := start(t, Options{
+		Capacity: capacity,
+		Config:   tpConfig,
+		Handlers: map[proto.NodeID]proto.Handler{"p2": slowPrepare{p2Book, 2 * tpConfig.Tp}},
+	})
+
+	began := time.Now()
+	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
+	took := time.Since(began)
+	if err != nil || out.Decision != proto.DecisionAbort || out.Reason != "p2 voted no" {
+		t.Fatalf("Commit = %+v, %v; want abort because p2 voted no after Tp", out, err)
+	}
+	if took >= tpConfig.PrepareTimeout {
+		t.Fatalf("abort took %v; it should come from p2's Tp, well before PrepareTimeout (%v)",
+			took, tpConfig.PrepareTimeout)
+	}
+	if d := waitOutcome(t, cl, tx); d != proto.DecisionAbort {
+		t.Fatalf("participants decided %v, want abort", d)
+	}
+	checkBooked(t, cl, []proto.NodeID{"p1", "p3"}, "seat", 0)
+	if got := p2Book.Bookings("seat"); got != 0 {
+		t.Fatalf("p2 booked %d seats, want 0", got)
+	}
+	// p2's only seat is free again: the hold its late Prepare placed was released.
+	if v := p2Book.Prepare(999, [][]byte{[]byte("seat")}); v != proto.VoteYes {
+		t.Fatal("p2 still holds the seat its late Prepare placed")
+	}
+}
+
+// The other side of Tp: a booking service that's slow but finishes within Tp
+// still gets a yes vote, and the transaction commits everywhere.
+func TestPrepareWithinTpCommits(t *testing.T) {
+	p2Book := mockbook.New(capacity)
+	cl := start(t, Options{
+		Capacity: capacity,
+		Config:   tpConfig,
+		Handlers: map[proto.NodeID]proto.Handler{"p2": slowPrepare{p2Book, tpConfig.Tp / 4}},
+	})
+
+	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
+	if err != nil || out.Decision != proto.DecisionCommit {
+		t.Fatalf("Commit = %+v, %v; want commit", out, err)
+	}
+	if d := waitOutcome(t, cl, tx); d != proto.DecisionCommit {
+		t.Fatalf("participants decided %v, want commit", d)
+	}
+	checkBooked(t, cl, []proto.NodeID{"p1", "p3"}, "seat", 1)
+	if got := p2Book.Bookings("seat"); got != 1 {
+		t.Fatalf("p2 booked %d seats, want 1", got)
+	}
 }
