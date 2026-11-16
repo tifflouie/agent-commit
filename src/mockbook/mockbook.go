@@ -67,9 +67,37 @@ func (s *Service) Resources(tx proto.TxID, ops [][]byte) ([]proto.ResourceID, er
 	sort.Slice(rs, func(i, j int) bool { return rs[i] < rs[j] })
 	return rs, nil
 }
-func (s *Service) Prepare(tx proto.TxID, ops [][]byte) proto.Vote { panic("TODO(tiffany)") }
-func (s *Service) Commit(tx proto.TxID) error                     { panic("TODO(tiffany)") }
-func (s *Service) Abort(tx proto.TxID) error                      { panic("TODO(tiffany)") }
+
+// Prepare checks that every unit tx asks for is free and, if so, holds them
+// and votes yes. A repeated Prepare repeats the earlier answer.
+func (s *Service) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
+	need, err := s.count(ops)
+	if err != nil {
+		return proto.VoteNo
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.status[tx] {
+	case held, committed:
+		return proto.VoteYes
+	case aborted:
+		return proto.VoteNo
+	}
+	for r, n := range need {
+		if s.capacity[r]-s.booked[r]-s.onHold[r] < n {
+			return proto.VoteNo
+		}
+	}
+	for r, n := range need {
+		s.onHold[r] += n
+	}
+	s.holds[tx] = need
+	s.status[tx] = held
+	return proto.VoteYes
+}
+
+func (s *Service) Commit(tx proto.TxID) error { panic("TODO(tiffany)") }
+func (s *Service) Abort(tx proto.TxID) error  { panic("TODO(tiffany)") }
 
 // count turns ops into units needed per resource.
 func (s *Service) count(ops [][]byte) (map[proto.ResourceID]int, error) {
