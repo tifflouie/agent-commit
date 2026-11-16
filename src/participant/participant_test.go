@@ -282,6 +282,27 @@ func TestLockConflictVotesNo(t *testing.T) {
 	r.expectVote(3, proto.VoteYes) // lock released after the decision
 }
 
+// Durability (TA 1's double-booking case): killed after Commit is applied
+// but before DONE is logged. After restart it books exactly once.
+func TestCrashAfterCommitApplyBooksOnce(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.hooks.Arm(crash.PartAfterCommitApply)
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.decide(1, proto.DecisionCommit)
+	r.waitDead(crash.PartAfterCommitApply)
+	r.expectNone(proto.MsgAck, 1)
+	r.checkRecords("PREPARED 1", "DECISION 1")
+
+	r.restart()
+	r.expect(proto.MsgAck, 1) // recovery finishes the commit and acks
+	r.checkOutcome(1, proto.DecisionCommit)
+	if got := r.book.Bookings("seat"); got != 1 {
+		t.Fatalf("Bookings = %d after restart, want exactly 1", got)
+	}
+	r.checkRecords("PREPARED 1", "DECISION 1", "DONE 1")
+}
+
 func TestCrashBeforeVoteLogThenAbort(t *testing.T) {
 	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
 	r.hooks.Arm(crash.PartBeforeVoteLog)
@@ -292,6 +313,23 @@ func TestCrashBeforeVoteLogThenAbort(t *testing.T) {
 	r.expect(proto.MsgAck, 1)
 	r.prepare(2, "seat")
 	r.expectVote(2, proto.VoteYes) // the hold Prepare placed before the crash was released
+}
+
+func TestOutcomesSurviveRestart(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.decide(1, proto.DecisionCommit)
+	r.expect(proto.MsgAck, 1)
+
+	r.restart()
+	r.checkOutcome(1, proto.DecisionCommit)
+	r.decide(1, proto.DecisionCommit) // a late resend
+	r.expect(proto.MsgAck, 1)
+	r.expectNone(proto.MsgQuery, 1) // nothing in doubt
+	if got := r.book.Bookings("seat"); got != 1 {
+		t.Fatalf("Bookings = %d, want 1", got)
+	}
 }
 
 func TestStop(t *testing.T) {
