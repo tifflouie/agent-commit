@@ -96,8 +96,30 @@ func (s *Service) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
 	return proto.VoteYes
 }
 
-func (s *Service) Commit(tx proto.TxID) error { panic("TODO(tiffany)") }
-func (s *Service) Abort(tx proto.TxID) error  { panic("TODO(tiffany)") }
+// Commit turns tx's hold into bookings. Repeating it does nothing. Committing
+// a tx that never voted yes is a protocol bug and returns an error.
+func (s *Service) Commit(tx proto.TxID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.status[tx] {
+	case committed:
+		return nil
+	case held:
+		for r, n := range s.holds[tx] {
+			s.onHold[r] -= n
+			s.booked[r] += n
+		}
+		delete(s.holds, tx)
+		s.status[tx] = committed
+		return nil
+	case aborted:
+		return fmt.Errorf("mockbook: commit of aborted tx %d", tx)
+	default:
+		return fmt.Errorf("mockbook: commit of tx %d, which never voted yes", tx)
+	}
+}
+
+func (s *Service) Abort(tx proto.TxID) error { panic("TODO(tiffany)") }
 
 // count turns ops into units needed per resource.
 func (s *Service) count(ops [][]byte) (map[proto.ResourceID]int, error) {
