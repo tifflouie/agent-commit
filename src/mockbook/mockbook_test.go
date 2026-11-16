@@ -28,3 +28,14 @@ func TestResourcesAreDistinctAndSorted(t *testing.T) {
 		t.Fatal("unknown resource: want an error")
 	}
 }
+
+func TestNoUnitsMeansVoteNo(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 0, "room": 1})
+	if v := s.Prepare(1, ops("room", "seat")); v != proto.VoteNo {
+		t.Fatalf("Prepare = %v, want no", v)
+	}
+	// The no vote placed no hold, so the room is still free.
+	if v := s.Prepare(2, ops("room")); v != proto.VoteYes {
+		t.Fatalf("Prepare for the free room = %v, want yes", v)
+	}
+}
