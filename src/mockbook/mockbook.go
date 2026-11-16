@@ -119,7 +119,23 @@ func (s *Service) Commit(tx proto.TxID) error {
 	}
 }
 
-func (s *Service) Abort(tx proto.TxID) error { panic("TODO(tiffany)") }
+// Abort releases tx's hold, if any. Repeating it, or aborting a tx this
+// service never saw, does nothing. Aborting a committed tx is a protocol bug.
+func (s *Service) Abort(tx proto.TxID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.status[tx] {
+	case committed:
+		return fmt.Errorf("mockbook: abort of committed tx %d", tx)
+	case held:
+		for r, n := range s.holds[tx] {
+			s.onHold[r] -= n
+		}
+		delete(s.holds, tx)
+	}
+	s.status[tx] = aborted
+	return nil
+}
 
 // count turns ops into units needed per resource.
 func (s *Service) count(ops [][]byte) (map[proto.ResourceID]int, error) {
