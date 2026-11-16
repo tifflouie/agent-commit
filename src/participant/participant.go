@@ -1,11 +1,22 @@
 // Package participant is the 2PC participant library a service runs its
 // Handler inside. Owner: Tiffany.
+//
+// Everything runs in one event-loop goroutine, so the protocol state needs no
+// locks and crash points (crash.Hooks.Hit) panic on that goroutine, where the
+// loop recovers them.
+//
+// On Prepare: Handler.Resources, Handler.Prepare, log PREPARED, send the
+// vote. A no vote decides the transaction here: call Handler.Abort.
+
 package participant
 
 import (
+	"encoding/json"
+	"fmt"
+	"sync"
+
 	"p3/crash"
 	"p3/proto"
-	"sync"
 )
 
 // Options is everything the harness passes in. Restart = New with the same
@@ -21,8 +32,27 @@ type Options struct {
 	Hooks       *crash.Hooks // nil outside tests
 }
 
+type phase int
+
+const (
+	voted   phase = iota + 1 // PREPARED logged with a yes vote; waiting for the decision
+	decided                  // outcome known (DECISION logged, or we voted no)
+)
+
+// txn is what the participant knows about one transaction.
+type txn struct {
+	phase     phase
+	vote      proto.Vote
+	resources []proto.ResourceID
+	decision  proto.Decision
+	done      bool // decision applied through the Handler
+}
+
 type Participant struct {
 	o Options
+
+	// Owned by the event loop, and by New before the loop starts.
+	txs map[proto.TxID]*txn
 
 	mu       sync.Mutex // guards outcomes, dead, deadAt
 	outcomes map[proto.TxID]proto.Decision
@@ -38,6 +68,7 @@ type Participant struct {
 func New(o Options) (*Participant, error) {
 	p := &Participant{
 		o:        o,
+		txs:      make(map[proto.TxID]*txn),
 		outcomes: make(map[proto.TxID]proto.Decision),
 		quit:     make(chan struct{}),
 		exited:   make(chan struct{}),
@@ -55,6 +86,8 @@ func (p *Participant) Stop() {
 }
 
 // Dead reports whether the node stopped at a crash point, and which one.
+// A node also stops if its log or Handler fails, with a point starting
+// "part/" that names the failure.
 func (p *Participant) Dead() (crash.Point, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -106,10 +139,73 @@ func (p *Participant) run() {
 		select {
 		case <-p.quit:
 			return
-		case _, ok := <-p.o.Transport.Recv():
+		case m, ok := <-p.o.Transport.Recv():
 			if !ok {
 				return
 			}
+			switch m.Type {
+			case proto.MsgPrepare:
+				p.onPrepare(m)
+			}
 		}
 	}
+}
+
+func (p *Participant) onPrepare(m proto.Message) {
+	if t, ok := p.txs[m.Tx]; ok {
+		// A repeat: give the same answer as the first time.
+		p.send(proto.Message{Type: proto.MsgVote, To: m.From, Tx: m.Tx, Vote: t.vote})
+		return
+	}
+
+	vote := proto.VoteNo
+	rs, err := p.o.Handler.Resources(m.Tx, m.Ops)
+	if err == nil {
+		vote = p.o.Handler.Prepare(m.Tx, m.Ops)
+	}
+	t := &txn{vote: vote, resources: rs}
+	p.txs[m.Tx] = t
+
+	p.append(Record{Kind: RecPrepared, Tx: m.Tx, Resources: rs, Vote: vote})
+
+	if vote == proto.VoteYes {
+		t.phase = voted
+	} else {
+		// A no vote decides the transaction here: tell the Handler to abort.
+		p.handlerAbort(m.Tx)
+		t.phase, t.decision, t.done = decided, proto.DecisionAbort, true
+		p.setOutcome(m.Tx, proto.DecisionAbort)
+	}
+	p.send(proto.Message{Type: proto.MsgVote, To: m.From, Tx: m.Tx, Vote: vote})
+}
+
+func (p *Participant) handlerAbort(tx proto.TxID) {
+	if err := p.o.Handler.Abort(tx); err != nil {
+		p.fail("handler-abort", err)
+	}
+}
+
+func (p *Participant) append(rec Record) {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		p.fail("encode-record", err)
+	}
+	if err := p.o.Log.Append(b); err != nil {
+		p.fail("log-append", err)
+	}
+}
+
+func (p *Participant) send(m proto.Message) { p.o.Transport.Send(m) }
+
+func (p *Participant) setOutcome(tx proto.TxID, d proto.Decision) {
+	p.mu.Lock()
+	p.outcomes[tx] = d
+	p.mu.Unlock()
+}
+
+// fail stops the node when its log or Handler fails: going on without a
+// durable log, or after a broken promise, could break atomicity. It reuses
+// the crash path, so Dead reports what failed.
+func (p *Participant) fail(what string, err error) {
+	panic(crash.Crashed{Point: crash.Point(fmt.Sprintf("part/%s: %v", what, err))})
 }
