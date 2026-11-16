@@ -14,8 +14,11 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 | **Goal** | **Status** |
 |---|---|
-
-*For any goal not done, say briefly why and what you will do about it.*
+| 2PC end-to-end for a single transaction | Done |
+| WALs with fsync and checksums on both coordinator and participants | Done |
+| Build fault-injecting network and crash hooks | Done |
+| Test Atomicity, Durability, and Completion | Done |
+| Choose benchmark metrics | Done |
 
 ## 2. Core component (Goal 1)
 
