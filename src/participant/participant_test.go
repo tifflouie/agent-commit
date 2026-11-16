@@ -282,6 +282,18 @@ func TestLockConflictVotesNo(t *testing.T) {
 	r.expectVote(3, proto.VoteYes) // lock released after the decision
 }
 
+func TestCrashBeforeVoteLogThenAbort(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.hooks.Arm(crash.PartBeforeVoteLog)
+	r.prepare(1, "seat")
+	r.waitDead(crash.PartBeforeVoteLog)
+	r.restart()
+	r.decide(1, proto.DecisionAbort) // the coordinator timed out
+	r.expect(proto.MsgAck, 1)
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteYes) // the hold Prepare placed before the crash was released
+}
+
 func TestStop(t *testing.T) {
 	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
 	r.p.Stop()
