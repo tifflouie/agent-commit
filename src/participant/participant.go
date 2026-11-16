@@ -51,6 +51,7 @@ type txn struct {
 	vote      proto.Vote
 	resources []proto.ResourceID
 	decision  proto.Decision
+	logged    bool // DECISION record written
 	done      bool // decision applied through the Handler
 }
 
@@ -71,7 +72,8 @@ type Participant struct {
 	stopOnce sync.Once
 }
 
-// New starts the participant's event loop.
+// New replays the log, finishes any decision a crash interrupted, and only
+// then starts accepting messages.
 func New(o Options) (*Participant, error) {
 	p := &Participant{
 		o:        o,
@@ -80,6 +82,9 @@ func New(o Options) (*Participant, error) {
 		outcomes: make(map[proto.TxID]proto.Decision),
 		quit:     make(chan struct{}),
 		exited:   make(chan struct{}),
+	}
+	if err := o.Log.Replay(p.replay); err != nil {
+		return nil, fmt.Errorf("participant %s: replay: %w", o.ID, err)
 	}
 	go p.run()
 	return p, nil
@@ -128,6 +133,36 @@ type Record struct {
 	Decision  proto.Decision     `json:"d,omitempty"`  // DECISION
 }
 
+// replay rebuilds one transaction's state from a log record.
+func (p *Participant) replay(b []byte) error {
+	var rec Record
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return fmt.Errorf("bad record %q: %w", b, err)
+	}
+	t := p.txs[rec.Tx]
+	if t == nil {
+		t = &txn{}
+		p.txs[rec.Tx] = t
+	}
+	switch rec.Kind {
+	case RecPrepared:
+		t.vote, t.resources = rec.Vote, rec.Resources
+		if rec.Vote == proto.VoteYes {
+			t.phase = voted
+		} else {
+			t.phase, t.decision = decided, proto.DecisionAbort
+		}
+	case RecDecision:
+		t.phase, t.decision, t.logged = decided, rec.Decision, true
+	case RecDone:
+		t.done = true
+		p.setOutcome(rec.Tx, t.decision)
+	default:
+		return fmt.Errorf("unknown record kind %q", rec.Kind)
+	}
+	return nil
+}
+
 func (p *Participant) run() {
 	defer close(p.exited)
 	defer p.o.Transport.Close()
@@ -143,6 +178,7 @@ func (p *Participant) run() {
 		}
 	}()
 
+	p.finishRecovery()
 	for {
 		select {
 		case <-p.quit:
@@ -157,6 +193,24 @@ func (p *Participant) run() {
 			case proto.MsgDecision:
 				p.onDecision(m)
 			}
+		}
+	}
+}
+
+// finishRecovery completes work a crash interrupted, before any message is
+// handled: a logged decision not yet applied is applied (Commit and Abort are
+// safe to repeat), and a no vote's Abort is repeated in case it never ran.
+func (p *Participant) finishRecovery() {
+	for tx, t := range p.txs {
+		if t.phase != decided || t.done {
+			continue
+		}
+		if t.logged {
+			p.apply(tx, t, p.o.Coordinator)
+		} else {
+			p.handlerAbort(tx)
+			t.done = true
+			p.setOutcome(tx, proto.DecisionAbort)
 		}
 	}
 }
@@ -214,7 +268,7 @@ func (p *Participant) onDecision(m proto.Message) {
 		p.send(proto.Message{Type: proto.MsgAck, To: m.From, Tx: m.Tx})
 	case t.phase == voted:
 		p.append(Record{Kind: RecDecision, Tx: m.Tx, Decision: m.Decision})
-		t.phase, t.decision = decided, m.Decision
+		t.phase, t.decision, t.logged = decided, m.Decision, true
 		p.apply(m.Tx, t, m.From)
 	case t.decision == m.Decision:
 		// A resend or duplicate of a decision we already have: ack again.
