@@ -528,3 +528,22 @@ func TestConcurrentChaos(t *testing.T) {
 	}
 	readers.Wait()
 }
+
+// BenchmarkSend measures one Send and delivery on a fault-free network with
+// tracing off, so simnet's own overhead stays visible next to 2PC's.
+func BenchmarkSend(b *testing.B) {
+	n := New(1)
+	defer n.Close()
+	a := n.Endpoint("a")
+	r := n.Endpoint("b")
+	go func() {
+		for range r.Recv() {
+		}
+	}()
+	m := proto.Message{Type: proto.MsgPrepare, To: "b", Tx: 1, Ops: [][]byte{[]byte("book")}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		a.Send(m)
+	}
+}
