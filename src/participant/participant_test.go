@@ -2,6 +2,7 @@ package participant
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -363,4 +364,183 @@ func TestStop(t *testing.T) {
 	}
 	r.prepare(1, "seat")
 	r.expectNone(proto.MsgVote, 1)
+}
+
+// ---- Edge cases ----
+
+// An abort decision after a yes vote releases the hold and the lock.
+func TestAbortAfterYesVote(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.decide(1, proto.DecisionAbort) // another participant voted no
+	r.expect(proto.MsgAck, 1)
+	r.checkOutcome(1, proto.DecisionAbort)
+	r.checkRecords("PREPARED 1", "DECISION 1", "DONE 1")
+	if got := r.book.Bookings("seat"); got != 0 {
+		t.Fatalf("Bookings = %d after abort, want 0", got)
+	}
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteYes) // hold and lock both released
+}
+
+// A commit for a transaction this participant voted no on is a coordinator
+// bug: it is not acked and nothing is booked.
+func TestCommitAfterNoVoteIsNotAcked(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 0})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteNo)
+	r.decide(1, proto.DecisionCommit)
+	r.expectNone(proto.MsgAck, 1)
+	r.checkOutcome(1, proto.DecisionAbort)
+	if got := r.book.Bookings("seat"); got != 0 {
+		t.Fatalf("Bookings = %d, want 0", got)
+	}
+}
+
+// A no vote caused by a lock conflict must not release the lock held by the
+// transaction it conflicted with.
+func TestConflictNoVoteKeepsTheOtherLock(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 3})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteNo)
+	r.prepare(3, "seat")
+	r.expectVote(3, proto.VoteNo) // tx 1 still holds the lock
+}
+
+// The network can deliver an abort before the Prepare it ends (the coordinator
+// timed out while the Prepare was delayed). The late Prepare is refused and
+// holds nothing.
+func TestPrepareAfterItsAbortIsRefused(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.decide(1, proto.DecisionAbort)
+	r.expect(proto.MsgAck, 1)
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteNo)
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteYes)
+}
+
+// An in-doubt transaction can be resolved by abort, too.
+func TestInDoubtResolvedByAbort(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.hooks.Arm(crash.PartAfterVoteLog)
+	r.prepare(1, "seat")
+	r.waitDead(crash.PartAfterVoteLog)
+	r.restart()
+	r.expect(proto.MsgQuery, 1)
+	r.decide(1, proto.DecisionAbort)
+	r.expect(proto.MsgAck, 1)
+	r.checkOutcome(1, proto.DecisionAbort)
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteYes) // the hold and the re-taken lock were released
+}
+
+// Queries repeat every ResendInterval while in doubt, and stop once the
+// decision arrives. A repeated Prepare is answered yes from the log.
+func TestQueriesRepeatUntilAnswered(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.hooks.Arm(crash.PartAfterVoteLog)
+	r.prepare(1, "seat")
+	r.waitDead(crash.PartAfterVoteLog)
+	r.restart()
+	r.expect(proto.MsgQuery, 1)
+	r.expect(proto.MsgQuery, 1) // asked again
+	r.prepare(1, "seat")        // the coordinator resends its Prepare
+	r.expectVote(1, proto.VoteYes)
+	r.decide(1, proto.DecisionCommit)
+	r.expect(proto.MsgAck, 1)
+	r.expectNone(proto.MsgQuery, 1) // no more questions
+}
+
+// Several transactions can be in doubt at once; each is queried, keeps its
+// lock, and is resolved on its own.
+func TestSeveralInDoubtTransactions(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1, "room": 1})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.hooks.Arm(crash.PartAfterVoteLog)
+	r.prepare(2, "room")
+	r.waitDead(crash.PartAfterVoteLog)
+
+	r.restart()
+	r.expect(proto.MsgQuery, 1)
+	r.expect(proto.MsgQuery, 2)
+	r.prepare(3, "seat")
+	r.expectVote(3, proto.VoteNo) // tx 1 holds the seat's lock
+	r.prepare(4, "room")
+	r.expectVote(4, proto.VoteNo) // tx 2 holds the room's lock
+	r.decide(1, proto.DecisionCommit)
+	r.decide(2, proto.DecisionAbort)
+	r.expect(proto.MsgAck, 1)
+	r.expect(proto.MsgAck, 2)
+	if seat, room := r.book.Bookings("seat"), r.book.Bookings("room"); seat != 1 || room != 0 {
+		t.Fatalf("Bookings: seat %d, room %d; want 1, 0", seat, room)
+	}
+}
+
+// A crash during recovery itself (finishing an interrupted commit) is
+// recovered from on the next restart, and the seat is still booked once.
+func TestCrashDuringRecovery(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.hooks.Arm(crash.PartAfterCommitApply)
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.decide(1, proto.DecisionCommit)
+	r.waitDead(crash.PartAfterCommitApply)
+
+	r.hooks.Arm(crash.PartAfterCommitApply) // crash again while recovering
+	r.restart()
+	r.waitDead(crash.PartAfterCommitApply)
+	r.checkRecords("PREPARED 1", "DECISION 1")
+
+	r.restart()
+	r.expect(proto.MsgAck, 1)
+	if got := r.book.Bookings("seat"); got != 1 {
+		t.Fatalf("Bookings = %d after two crashes, want 1", got)
+	}
+	r.checkRecords("PREPARED 1", "DECISION 1", "DONE 1")
+}
+
+type failingLog struct{ proto.Log }
+
+func (failingLog) Append([]byte) error { return errors.New("disk full") }
+
+// If the log can't be written, the node stops instead of voting: a vote it
+// can't remember is a promise it can't keep.
+func TestLogFailureStopsTheNode(t *testing.T) {
+	net := simnet.NewTest(t, simnet.Faults{})
+	r := &rig{t: t, coord: net.Endpoint("coord")}
+	p, err := New(Options{
+		ID: "p1", Coordinator: "coord", Transport: net.Endpoint("p1"),
+		Log:     failingLog{memlog.New()},
+		Handler: mockbook.New(map[proto.ResourceID]int{"seat": 1}),
+		Config:  testConfig,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.p = p
+	t.Cleanup(p.Stop)
+
+	r.prepare(1, "seat")
+	r.waitDead("part/log-append: disk full")
+	r.expectNone(proto.MsgVote, 1)
+}
+
+// A log that can't be read back makes New fail instead of starting with a
+// wrong picture of what was promised.
+func TestCorruptLogFailsNew(t *testing.T) {
+	for _, rec := range []string{`not json`, `{"k":"BOGUS","tx":1}`} {
+		log := memlog.New()
+		log.Append([]byte(rec))
+		net := simnet.NewTest(t, simnet.Faults{})
+		_, err := New(Options{ID: "p1", Coordinator: "coord", Transport: net.Endpoint("p1"),
+			Log: log, Handler: mockbook.New(nil), Config: testConfig})
+		if err == nil {
+			t.Fatalf("New with log record %q: want an error", rec)
+		}
+	}
 }
