@@ -6,7 +6,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 |---|---|
 | **Partner 1** | Tiffany Louie, tlouie2 |
 | **Partner 2** | Su Li, suli |
-| **Commit summarized** | [Commit hash of the state this summary describes] |
+| **Commit summarized** | [Commit hash of the state this summary describes] (TODO: su) |
 
 ## 1. Sprint goals and status
 
@@ -26,6 +26,8 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
 
+(TODO: su)
+
 The participant wraps a Handler and runs on one event loop. We use no-wait locks ensure that if another transaction already holds a resource, the participant votes no instead of waiting. When the coordinator sends a Prepare message to the participants, each participant locks its resources, checks their availability, and fsyncs PREPARED before voting. When the coordinator makes a decision, each participant logs the decision, applies it, marks it as DONE, and acks. Note that if a message is sent multiple times, the receiver will send the same answer but will not apply it twice. One design choice we made is that when a participant restarts after a crash and if it looks at its log and see that it previously voted yes but has no decision, it sets the transaction's state to in-doubt, re-takes its locks, and asks the coordinator for the final decision. One change we made to our specification is that we divided our Handler into Resources and Prepare so that we lock the resources before checking availability, which keeps us from overbooking. We also check the Tp timeout when Prepare returns, to abort transactions that are taking too long.
 
 Our next steps include adding cooperative termination, so that an in-doubt participant can ask the other participants for the decision when the coordinator is down. We will also expand our testing to more than one transaction at a time.
@@ -34,11 +36,15 @@ Our next steps include adding cooperative termination, so that an in-doubt parti
 
 *In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
 
+(TODO: su)
+
 In our network simulation (simnet), we simulated dropped, duplicated, delayed, and reordered, partitioned messages. To make failures reproducible during testing, we have one seed that produces every fault, so rerunning a test with the same seed reproduces its faults. We also created crash points and placed them before the vote is logged, after the vote is logged but before it is sent, and after a commit is applied but before DONE is logged. We also wrote a total of 51 unit tests for simnet, mockbook, and the participant. Reviewing each other's code and writing edge-case tests found several bugs, which are fixed now.
 
 ## 4. Performance evaluation (Goal 2)
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
+
+(TODO: su)
 
 ## 5. Demonstration application (Goal 3)
 
