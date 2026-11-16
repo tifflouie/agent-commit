@@ -170,10 +170,70 @@ func (r *rig) checkRecords(want ...string) {
 	}
 }
 
+func TestCommit(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	if r.book.Bookings("seat") != 0 {
+		t.Fatal("booked before the decision")
+	}
+	r.decide(1, proto.DecisionCommit)
+	r.expect(proto.MsgAck, 1)
+	r.checkOutcome(1, proto.DecisionCommit)
+	if got := r.book.Bookings("seat"); got != 1 {
+		t.Fatalf("Bookings = %d, want 1", got)
+	}
+	r.checkRecords("PREPARED 1", "DECISION 1", "DONE 1")
+}
+
+func TestNoVoteAborts(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 0})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteNo)
+	r.checkOutcome(1, proto.DecisionAbort) // decided by the no vote itself
+	r.decide(1, proto.DecisionAbort)
+	r.expect(proto.MsgAck, 1)
+	r.checkRecords("PREPARED 1")
+}
+
 func TestUnknownResourceVotesNo(t *testing.T) {
 	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
 	r.prepare(1, "spaceship")
 	r.expectVote(1, proto.VoteNo)
+}
+
+func TestRepeatsGetTheSameAnswer(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.prepare(1, "seat")
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.expectVote(1, proto.VoteYes)
+	r.decide(1, proto.DecisionCommit)
+	r.decide(1, proto.DecisionCommit)
+	r.expect(proto.MsgAck, 1)
+	r.expect(proto.MsgAck, 1)
+	if got := r.book.Bookings("seat"); got != 1 {
+		t.Fatalf("Bookings = %d after repeats, want 1", got)
+	}
+	r.checkRecords("PREPARED 1", "DECISION 1", "DONE 1")
+}
+
+// An abort for a tx the participant never logged (its Prepare was lost, or
+// it crashed before logging the vote) is acked and releases any hold.
+func TestAbortForUnknownTxReleasesHold(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.book.Prepare(7, [][]byte{[]byte("seat")}) // hold left behind by a crash
+	r.decide(7, proto.DecisionAbort)
+	r.expect(proto.MsgAck, 7)
+	r.checkOutcome(7, proto.DecisionAbort)
+	r.prepare(8, "seat")
+	r.expectVote(8, proto.VoteYes) // the seat is free again
+}
+
+func TestCommitForUnknownTxIsNotAcked(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	r.decide(7, proto.DecisionCommit)
+	r.expectNone(proto.MsgAck, 7)
 }
 
 func TestStop(t *testing.T) {
