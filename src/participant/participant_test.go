@@ -236,6 +236,20 @@ func TestCommitForUnknownTxIsNotAcked(t *testing.T) {
 	r.expectNone(proto.MsgAck, 7)
 }
 
+// No-wait locking: while tx 1 holds the seat's lock, tx 2 votes no even
+// though a second unit is free.
+func TestLockConflictVotesNo(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 2})
+	r.prepare(1, "seat")
+	r.expectVote(1, proto.VoteYes)
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteNo)
+	r.decide(1, proto.DecisionCommit)
+	r.expect(proto.MsgAck, 1)
+	r.prepare(3, "seat")
+	r.expectVote(3, proto.VoteYes) // lock released after the decision
+}
+
 func TestStop(t *testing.T) {
 	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
 	r.p.Stop()
