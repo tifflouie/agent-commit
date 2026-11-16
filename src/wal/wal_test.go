@@ -276,6 +276,35 @@ func TestReplayedBytesAreCopies(t *testing.T) {
 	expect(t, replayAll(t, w), "abc")
 }
 
+// fn may build on a replayed record; that must not change the records after it.
+func TestAppendingToReplayedRecordIsSafe(t *testing.T) {
+	w := open(t, logPath(t))
+	defer w.Close()
+	appendAll(t, w, "a", "b")
+	var seen []string
+	if err := w.Replay(func(rec []byte) error {
+		seen = append(seen, string(rec))
+		_ = append(rec, "123456789"...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, seen, "a", "b")
+}
+
+// A leftover handle from a killed node must not share the file with the
+// restarted node: a second Open fails until the first handle is closed.
+func TestSecondOpenFailsWhileOpen(t *testing.T) {
+	path := logPath(t)
+	old := open(t, path)
+	if _, err := Open(path); !errors.Is(err, ErrInUse) {
+		t.Fatalf("second Open = %v, want ErrInUse", err)
+	}
+	old.Close()
+	w := open(t, path)
+	w.Close()
+}
+
 func TestConcurrentAppends(t *testing.T) {
 	path := logPath(t)
 	w := open(t, path)

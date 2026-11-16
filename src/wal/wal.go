@@ -7,6 +7,10 @@
 // truncates it at the first short or bad-checksum record, so a write cut off
 // halfway is discarded and later Appends start from a clean tail. Replay then
 // returns every intact record.
+//
+// Open takes an exclusive lock on the file, so only one *WAL can have it
+// open: a leftover handle from a killed node can't overwrite the restarted
+// node's records. Close releases the lock.
 package wal
 
 import (
@@ -17,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"p3/proto"
 )
@@ -32,6 +37,7 @@ var (
 	ErrClosed   = errors.New("wal: closed")
 	ErrEmpty    = errors.New("wal: empty record")
 	ErrTooLarge = errors.New("wal: record too large")
+	ErrInUse    = errors.New("wal: log already open")
 )
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
@@ -55,6 +61,13 @@ func Open(path string) (*WAL, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("wal: open %s: %w", path, err)
+	}
+	// Only one *WAL may have the file open: a leftover handle from a killed
+	// node would otherwise overwrite the restarted node's records. Closing
+	// the file releases the lock.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%w: %s", ErrInUse, path)
 	}
 	w := &WAL{f: f}
 
@@ -193,7 +206,9 @@ func scan(data []byte) (recs [][]byte, end int) {
 		if n == 0 || n > MaxRecord || int(n) > len(rest)-headerSize {
 			return recs, end
 		}
-		payload := rest[headerSize : headerSize+int(n)]
+		// Cap the capacity so a caller appending to one record can't
+		// overwrite the records after it in the shared buffer.
+		payload := rest[headerSize : headerSize+int(n) : headerSize+int(n)]
 		if binary.LittleEndian.Uint32(rest[4:8]) != checksum(rest[0:4], payload) {
 			return recs, end
 		}
