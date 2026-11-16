@@ -9,11 +9,17 @@
 // With Options.Dir set, logs are real wal files: Kill closes the file and
 // Restart reopens it, so recovery reads from disk. Without it, logs are
 // memlogs that the restarted node reuses.
+//
+// Network faults come from simnet: set Options.Faults, or use c.Net directly
+// for Partition, Heal, DropIf, and Stats. Under a test, a zero Seed means a
+// random one that is printed on failure; rerun it with SEED=<n> go test ...,
+// and set SIMNET_TRACE=1 to log every message.
 package harness
 
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -41,6 +47,8 @@ var DefaultConfig = proto.Config{
 }
 
 type Options struct {
+	// Seed for the network. Zero under a test picks one with simnet.Seed
+	// (honoring $SEED); zero without a test means seed 0.
 	Seed int64
 	// Participants defaults to p1..pN with N = NumParticipants (default 3).
 	Participants    []proto.NodeID
@@ -96,20 +104,37 @@ func Start(t testing.TB, o Options) (*Cluster, error) {
 		}
 	}
 
+	var net *simnet.Network
+	switch {
+	case t != nil && o.Seed == 0:
+		// Random seed, printed with a rerun command on failure; closes the
+		// network when the test ends; SIMNET_TRACE=1 logs every message.
+		net = simnet.NewTest(t, o.Faults)
+	default:
+		net = simnet.New(o.Seed)
+		net.SetFaults(o.Faults)
+		if t != nil {
+			seed := o.Seed
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("harness: failed with Seed %d", seed)
+				}
+			})
+			if os.Getenv("SIMNET_TRACE") != "" {
+				net.SetTrace(t.Logf)
+			}
+		}
+	}
 	c := &Cluster{
-		Net:   simnet.New(o.Seed),
+		Net:   net,
 		Cfg:   o.Config,
 		Parts: ps,
 		nodes: make(map[proto.NodeID]*node),
 	}
-	c.Net.SetFaults(o.Faults)
 	if t != nil {
-		t.Cleanup(func() {
-			if t.Failed() {
-				t.Logf("harness: replay with Seed %d", c.Net.Seed())
-			}
-			c.Close()
-		})
+		// Registered after NewTest's cleanup, so it runs first: nodes stop
+		// before the network closes under them.
+		t.Cleanup(c.Close)
 	}
 
 	for _, id := range append([]proto.NodeID{CoordID}, ps...) {
@@ -311,7 +336,21 @@ func (c *Cluster) Restart(id proto.NodeID) error {
 	return nil
 }
 
-// Close stops every node.
+// Isolate partitions node id from every other node until Heal.
+func (c *Cluster) Isolate(id proto.NodeID) {
+	var others []proto.NodeID
+	for _, o := range append([]proto.NodeID{CoordID}, c.Parts...) {
+		if o != id {
+			others = append(others, o)
+		}
+	}
+	c.Net.Partition([]proto.NodeID{id}, others)
+}
+
+// Heal removes every partition.
+func (c *Cluster) Heal() { c.Net.Heal() }
+
+// Close stops every node, then the network. It is safe to call twice.
 func (c *Cluster) Close() {
 	c.mu.Lock()
 	ids := make([]proto.NodeID, 0, len(c.nodes))
@@ -322,6 +361,7 @@ func (c *Cluster) Close() {
 	for _, id := range ids {
 		c.Kill(id)
 	}
+	c.Net.Close()
 }
 
 // Outcomes returns each running participant's decision for tx, if it has one.

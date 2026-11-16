@@ -13,9 +13,12 @@ import (
 	"p3/simnet"
 )
 
-// Sprint 1 end-to-end tests: Atomicity, Durability, and Completion for single
-// transactions with real participants on simnet. They skip until simnet,
-// participant, and mockbook stop panicking with TODO.
+// End-to-end tests with real participants on simnet: Atomicity, Durability,
+// and Completion for single transactions, plus network partitions. They skip
+// until participant and mockbook stop panicking with TODO.
+//
+// Each run uses a random seed; a failure prints it with a rerun command
+// (SEED=<n> go test ...). SIMNET_TRACE=1 logs every message.
 
 const wait = 2 * time.Second
 
@@ -90,7 +93,7 @@ func waitOutcome(t *testing.T, cl *Cluster, tx proto.TxID) proto.Decision {
 var capacity = map[proto.ResourceID]int{"seat": 5, "soldout": 0}
 
 func TestCommitEndToEnd(t *testing.T) {
-	cl := start(t, Options{Seed: 1, Capacity: capacity})
+	cl := start(t, Options{Capacity: capacity})
 	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
 	if err != nil || out.Decision != proto.DecisionCommit {
 		t.Fatalf("Commit = %+v, %v", out, err)
@@ -102,7 +105,7 @@ func TestCommitEndToEnd(t *testing.T) {
 }
 
 func TestVoteNoAbortsEverywhere(t *testing.T) {
-	cl := start(t, Options{Seed: 2, Capacity: capacity})
+	cl := start(t, Options{Capacity: capacity})
 	ops := onEach(cl.Parts, "seat")
 	ops["p2"] = "soldout"
 	tx, out, err := book(t, cl, ops)
@@ -120,7 +123,7 @@ func TestVoteNoAbortsEverywhere(t *testing.T) {
 func TestCoordCrashAfterDecisionLog(t *testing.T) {
 	for _, onDisk := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wal=%v", onDisk), func(t *testing.T) {
-			o := Options{Seed: 3, Capacity: capacity}
+			o := Options{Capacity: capacity}
 			if onDisk {
 				o.Dir = t.TempDir()
 			}
@@ -145,7 +148,7 @@ func TestCoordCrashAfterDecisionLog(t *testing.T) {
 // sending it. After restart it must still honor that vote; whatever the
 // coordinator decided, everyone agrees and nothing is half-booked.
 func TestPartCrashAfterVoteLog(t *testing.T) {
-	cl := start(t, Options{Seed: 4, Capacity: capacity})
+	cl := start(t, Options{Capacity: capacity})
 	cl.Hooks("p2").Arm(crash.PartAfterVoteLog)
 	restarted := make(chan error, 1)
 	go func() {
@@ -173,7 +176,7 @@ func TestPartCrashAfterVoteLog(t *testing.T) {
 // The double-booking case from TA feedback: p1 applies the commit and crashes
 // before logging DONE. Recovery must not book it again.
 func TestNoDoubleBookAfterCommitApply(t *testing.T) {
-	cl := start(t, Options{Seed: 5, Capacity: capacity, Dir: t.TempDir()})
+	cl := start(t, Options{Capacity: capacity, Dir: t.TempDir()})
 	cl.Hooks("p1").Arm(crash.PartAfterCommitApply)
 	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
 	if err != nil || out.Decision != proto.DecisionCommit {
@@ -195,7 +198,6 @@ func TestNoDoubleBookAfterCommitApply(t *testing.T) {
 // still reaches one outcome everywhere, and bookings match the commits.
 func TestCompletionUnderMessageFaults(t *testing.T) {
 	cl := start(t, Options{
-		Seed:     6,
 		Capacity: map[proto.ResourceID]int{"seat": 100},
 		Faults:   simnet.Faults{Drop: 0.2, Dup: 0.2, MaxDelay: 5 * time.Millisecond},
 	})
@@ -227,4 +229,78 @@ func TestStartWithoutT(t *testing.T) {
 		}
 		cl.Close()
 	}()
+}
+
+// TA 2's network-split test. p2 is cut off from everyone while votes are
+// collected, so the coordinator times out and aborts. After Heal, nobody has
+// booked anything and nobody disagrees.
+func TestPartitionDuringPrepareAborts(t *testing.T) {
+	cl := start(t, Options{Capacity: capacity})
+	cl.Isolate("p2")
+	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
+	if err != nil || out.Decision != proto.DecisionAbort || out.Reason != "prepare timeout" {
+		t.Fatalf("Commit = %+v, %v; want abort on prepare timeout", out, err)
+	}
+	if _, err := cl.WaitOutcome(tx, []proto.NodeID{"p1", "p3"}, wait); err != nil {
+		t.Fatal(err)
+	}
+	cl.Heal()
+	time.Sleep(10 * cl.Cfg.ResendInterval) // let resent decisions reach p2
+	if _, _, err := cl.CheckAgree(tx); err != nil {
+		t.Fatal(err)
+	}
+	checkBooked(t, cl, cl.Parts, "seat", 0)
+}
+
+// Once p2 votes yes it must wait for the decision, however long the link is
+// down: aborting on its own after Tp could contradict a commit. Here every
+// Decision to p2 is lost until the link heals.
+func TestInDoubtParticipantWaitsForDecision(t *testing.T) {
+	cl := start(t, Options{Capacity: capacity})
+	heal := cl.Net.DropIf(func(m proto.Message) bool {
+		return m.Type == proto.MsgDecision && m.To == "p2"
+	})
+	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
+	if err != nil || out.Decision != proto.DecisionCommit {
+		t.Fatalf("Commit = %+v, %v", out, err)
+	}
+	if _, err := cl.WaitOutcome(tx, []proto.NodeID{"p1", "p3"}, wait); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * cl.Cfg.Tp)
+	if d, ok := cl.Part("p2").Outcome(tx); ok {
+		t.Fatalf("p2 decided %v while cut off after voting yes; it must wait", d)
+	}
+	heal()
+	if d := waitOutcome(t, cl, tx); d != proto.DecisionCommit {
+		t.Fatalf("decided %v", d)
+	}
+	checkBooked(t, cl, cl.Parts, "seat", 1)
+}
+
+// The coordinator is cut off from everyone right after logging commit, then
+// crashes. The restarted coordinator still can't reach anyone until Heal, and
+// after Heal everyone commits.
+func TestCoordPartitionedThenRestarted(t *testing.T) {
+	cl := start(t, Options{Capacity: capacity, Dir: t.TempDir()})
+	cl.Hooks(CoordID).Arm(crash.CoordAfterDecisionLog)
+	tx, _, err := book(t, cl, onEach(cl.Parts, "seat"))
+	if !errors.Is(err, coord.ErrStopped) {
+		t.Fatalf("Commit = %v, want ErrStopped", err)
+	}
+	cl.Isolate(CoordID)
+	if err := cl.Restart(CoordID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * cl.Cfg.Tp)
+	for _, p := range cl.Parts {
+		if d, ok := cl.Part(p).Outcome(tx); ok {
+			t.Fatalf("%s decided %v while the coordinator was unreachable", p, d)
+		}
+	}
+	cl.Heal()
+	if d := waitOutcome(t, cl, tx); d != proto.DecisionCommit {
+		t.Fatalf("decided %v, want the logged commit", d)
+	}
+	checkBooked(t, cl, cl.Parts, "seat", 1)
 }
