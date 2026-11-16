@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -543,4 +544,49 @@ func TestCorruptLogFailsNew(t *testing.T) {
 			t.Fatalf("New with log record %q: want an error", rec)
 		}
 	}
+}
+
+// forgetfulHandler is a booking service that, like many real ones, keeps no
+// record of aborting a transaction it never prepared.
+type forgetfulHandler struct {
+	*mockbook.Service
+	mu       sync.Mutex
+	prepared map[proto.TxID]bool
+}
+
+func (h *forgetfulHandler) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
+	h.mu.Lock()
+	h.prepared[tx] = true
+	h.mu.Unlock()
+	return h.Service.Prepare(tx, ops)
+}
+
+func (h *forgetfulHandler) Abort(tx proto.TxID) error {
+	h.mu.Lock()
+	seen := h.prepared[tx]
+	h.mu.Unlock()
+	if !seen {
+		return nil // nothing to release, and nothing remembered
+	}
+	return h.Service.Abort(tx)
+}
+
+// The participant must itself remember an abort for a transaction it never
+// logged, even across a restart. Otherwise a Prepare the network delayed past
+// the coordinator's timeout would hold the seat for a transaction that's over.
+func TestLatePrepareAfterAbortAndRestartIsRefused(t *testing.T) {
+	r := &rig{t: t, net: simnet.NewTest(t, simnet.Faults{}), log: memlog.New(),
+		book: mockbook.New(map[proto.ResourceID]int{"seat": 1}), hooks: &crash.Hooks{}}
+	r.handler = &forgetfulHandler{Service: r.book, prepared: make(map[proto.TxID]bool)}
+	r.coord = r.net.Endpoint("coord")
+	r.start()
+	t.Cleanup(func() { r.p.Stop() })
+
+	r.decide(1, proto.DecisionAbort) // the coordinator gave up on tx 1
+	r.expect(proto.MsgAck, 1)
+	r.restart()
+	r.prepare(1, "seat") // tx 1's Prepare, delayed in the network
+	r.expectVote(1, proto.VoteNo)
+	r.prepare(2, "seat")
+	r.expectVote(2, proto.VoteYes) // the seat was never held for tx 1
 }
