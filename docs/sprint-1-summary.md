@@ -38,6 +38,8 @@ Our next steps include adding cooperative termination, so that an in-doubt parti
 
 *In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
 
+In our network simulation (simnet), we simulated dropped, duplicated, delayed, and reordered, partitioned messages. To make failures reproducible during testing, we have one seed that produces every fault, so rerunning a test with the same seed reproduces its faults. We also created crash points and placed them before the vote is logged, after the vote is logged but before it is sent, and after a commit is applied but before DONE is logged. We also wrote a total of 51 unit tests for simnet, mockbook, and the participant. Reviewing each other's code and writing edge-case tests found several bugs, which are fixed now.
+
 ## 4. Performance evaluation (Goal 2)
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
