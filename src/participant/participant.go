@@ -279,15 +279,18 @@ func (p *Participant) onDecision(m proto.Message) {
 	case !ok:
 		// No vote was ever logged for this tx (the Prepare was lost, or we
 		// crashed before logging it), so we never voted yes and the decision
-		// must be abort. Abort also releases a hold Prepare placed before a
-		// crash. A commit here would be a coordinator bug: don't ack it.
+		// must be abort. A commit here would be a coordinator bug: don't ack it.
 		if m.Decision != proto.DecisionAbort {
 			return
 		}
-		p.handlerAbort(m.Tx)
-		p.txs[m.Tx] = &txn{phase: decided, vote: proto.VoteNo, decision: proto.DecisionAbort, done: true}
-		p.setOutcome(m.Tx, proto.DecisionAbort)
-		p.send(proto.Message{Type: proto.MsgAck, To: m.From, Tx: m.Tx})
+		// Log the abort and apply it like any other decision. Abort releases
+		// a hold Prepare placed before a crash, and the log record means a
+		// late Prepare for this tx is refused, even after a restart.
+		t = &txn{vote: proto.VoteNo}
+		p.txs[m.Tx] = t
+		p.append(Record{Kind: RecDecision, Tx: m.Tx, Decision: proto.DecisionAbort})
+		t.phase, t.decision, t.logged = decided, proto.DecisionAbort, true
+		p.apply(m.Tx, t, m.From)
 	case t.phase == voted:
 		p.append(Record{Kind: RecDecision, Tx: m.Tx, Decision: m.Decision})
 		t.phase, t.decision, t.logged = decided, m.Decision, true
