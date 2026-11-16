@@ -92,7 +92,9 @@ the time. At 64 clients that predicts 6.2%, and we measured 5.7%.
 - **Latency.** Three fsyncs are on `Commit`'s critical path: BEGIN, the
   participants' PREPARED records (written in parallel), and DECISION. On macOS
   each fsync costs about 8 ms, because Go's `File.Sync` uses `F_FULLFSYNC`
-  there. On Linux, Tiffany measured the wal run at about 1.3 ms.
+  there. In a Linux container (a reproduction run with Claude, via Tiffany),
+  the wal run took about 1.3 ms, a rough comparison since a container's disk
+  isn't a typical setup.
 - **Overall cost.** Durable logging makes commits about 1,000× slower on this
   machine.
 - **Variability.** The wal p99 varies a lot between runs, because the fsync
