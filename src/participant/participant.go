@@ -8,7 +8,8 @@
 // On Prepare: Handler.Resources, take the locks (no-wait: if another
 // transaction holds one, vote no), Handler.Prepare, log PREPARED, send the
 // vote. A no vote decides the transaction here: release the locks and call
-// Handler.Abort.
+// Handler.Abort. If the yes vote would go out more than Tp after the Prepare
+// arrived, the participant votes no and aborts on its own instead.
 //
 // On Decision: log DECISION, apply it through the Handler, log DONE, release
 // the locks, ack. A repeated Decision is acked again without being reapplied.
@@ -18,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"p3/crash"
 	"p3/proto"
@@ -166,10 +168,14 @@ func (p *Participant) onPrepare(m proto.Message) {
 		return
 	}
 
+	start := time.Now()
 	vote := proto.VoteNo
 	rs, err := p.o.Handler.Resources(m.Tx, m.Ops)
 	if err == nil && p.lock(m.Tx, rs) {
 		vote = p.o.Handler.Prepare(m.Tx, m.Ops)
+		if vote == proto.VoteYes && p.o.Config.Tp > 0 && time.Since(start) > p.o.Config.Tp {
+			vote = proto.VoteNo // too late to vote yes: abort on our own (Tp)
+		}
 	}
 	t := &txn{vote: vote, resources: rs}
 	p.txs[m.Tx] = t
@@ -179,8 +185,8 @@ func (p *Participant) onPrepare(m proto.Message) {
 	if vote == proto.VoteYes {
 		t.phase = voted
 	} else {
-		// A no vote decides the transaction here: release the locks and
-		// tell the Handler to abort.
+		// A no vote decides the transaction here. Abort releases anything
+		// Prepare held (it voted yes but too late, for instance).
 		p.unlock(m.Tx, rs)
 		p.handlerAbort(m.Tx)
 		t.phase, t.decision, t.done = decided, proto.DecisionAbort, true
