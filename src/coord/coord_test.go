@@ -678,15 +678,13 @@ func TestLogFailureStopsCoordinator(t *testing.T) {
 // coordinator starts, like a restarted node's endpoint that queued messages
 // while its log was being replayed.
 type queueTransport struct {
-	in     chan proto.Message
-	mu     sync.Mutex
-	sent   []proto.Message
-	closed chan struct{}
-	once   sync.Once
+	in   chan proto.Message
+	mu   sync.Mutex
+	sent []proto.Message
 }
 
 func newQueueTransport(queued ...proto.Message) *queueTransport {
-	tr := &queueTransport{in: make(chan proto.Message, len(queued)), closed: make(chan struct{})}
+	tr := &queueTransport{in: make(chan proto.Message, len(queued))}
 	for _, m := range queued {
 		tr.in <- m
 	}
@@ -699,7 +697,7 @@ func (t *queueTransport) Send(m proto.Message) {
 	t.mu.Unlock()
 }
 func (t *queueTransport) Recv() <-chan proto.Message { return t.in }
-func (t *queueTransport) Close()                     { t.once.Do(func() { close(t.closed) }) }
+func (t *queueTransport) Close()                     {}
 
 func (t *queueTransport) decisionsTo(p proto.NodeID) []proto.Decision {
 	t.mu.Lock()
