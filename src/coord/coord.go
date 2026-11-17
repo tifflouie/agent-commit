@@ -76,10 +76,11 @@ type Coordinator struct {
 	o      Options
 	isPart map[proto.NodeID]bool
 
-	events   chan func()
-	stop     chan struct{}
-	stopOnce sync.Once
-	done     chan struct{} // closed when the loop has exited
+	events    chan func()
+	stop      chan struct{}
+	stopOnce  sync.Once
+	recovered chan struct{} // closed when recovery has finished
+	done      chan struct{} // closed when the loop has exited
 
 	mu     sync.Mutex
 	dead   crash.Point
@@ -112,13 +113,14 @@ func New(o Options) (*Coordinator, error) {
 		o.Config.ResendInterval = DefaultResendInterval
 	}
 	c := &Coordinator{
-		o:      o,
-		isPart: make(map[proto.NodeID]bool),
-		events: make(chan func()),
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
-		active: make(map[proto.TxID]*txn),
-		ended:  make(map[proto.TxID]proto.Decision),
+		o:         o,
+		isPart:    make(map[proto.NodeID]bool),
+		events:    make(chan func()),
+		stop:      make(chan struct{}),
+		recovered: make(chan struct{}),
+		done:      make(chan struct{}),
+		active:    make(map[proto.TxID]*txn),
+		ended:     make(map[proto.TxID]proto.Decision),
 	}
 	for _, p := range o.Participants {
 		c.isPart[p] = true
@@ -129,11 +131,16 @@ func New(o Options) (*Coordinator, error) {
 		o.Transport.Close()
 		return nil, err
 	}
-	go c.run()
-	// Recovery runs on the loop so a crash point hit during it behaves like
-	// any other crash. If the node dies here, New still returns it; callers
-	// see that through Dead.
-	c.do(func() { c.recoverTxs(logged) })
+	go c.run(logged)
+	// The loop runs recovery before it reads any message or client call, so a
+	// Query already waiting in the inbox can't get presumed abort for a
+	// transaction whose logged decision hasn't been rebuilt yet. If a crash
+	// point hits during recovery, New still returns the node; callers see
+	// that through Dead.
+	select {
+	case <-c.recovered:
+	case <-c.done:
+	}
 	return c, nil
 }
 
@@ -247,7 +254,7 @@ type Record struct {
 
 // ---- event loop ----
 
-func (c *Coordinator) run() {
+func (c *Coordinator) run(logged map[proto.TxID]*loggedTx) {
 	defer close(c.done)
 	defer c.o.Transport.Close()
 	defer func() {
@@ -269,6 +276,11 @@ func (c *Coordinator) run() {
 		}
 		panic(r)
 	}()
+
+	// Recovery first, on this goroutine: a crash point hit here is recovered
+	// like any other, and nothing below reads a message until it is done.
+	c.recoverTxs(logged)
+	close(c.recovered)
 
 	ticker := time.NewTicker(c.o.Config.ResendInterval)
 	defer ticker.Stop()

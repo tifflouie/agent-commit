@@ -673,3 +673,72 @@ func TestLogFailureStopsCoordinator(t *testing.T) {
 		t.Fatalf("Prepare sent although BEGIN was not logged")
 	}
 }
+
+// queueTransport is a Transport whose inbox can hold messages before the
+// coordinator starts, like a restarted node's endpoint that queued messages
+// while its log was being replayed.
+type queueTransport struct {
+	in   chan proto.Message
+	mu   sync.Mutex
+	sent []proto.Message
+}
+
+func newQueueTransport(queued ...proto.Message) *queueTransport {
+	tr := &queueTransport{in: make(chan proto.Message, len(queued))}
+	for _, m := range queued {
+		tr.in <- m
+	}
+	return tr
+}
+
+func (t *queueTransport) Send(m proto.Message) {
+	t.mu.Lock()
+	t.sent = append(t.sent, m)
+	t.mu.Unlock()
+}
+func (t *queueTransport) Recv() <-chan proto.Message { return t.in }
+func (t *queueTransport) Close()                     {}
+
+func (t *queueTransport) decisionsTo(p proto.NodeID) []proto.Decision {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var ds []proto.Decision
+	for _, m := range t.sent {
+		if m.Type == proto.MsgDecision && m.To == p {
+			ds = append(ds, m.Decision)
+		}
+	}
+	return ds
+}
+
+// A Query that is already waiting when the coordinator restarts must get the
+// logged decision. If it were handled before recovery rebuilt the in-flight
+// transactions, it would get presumed abort while recovery tells everyone
+// else to commit. The loop picks between ready events at random, so this runs
+// many restarts to make the bad order show up.
+func TestQueryQueuedBeforeRecoveryGetsLoggedDecision(t *testing.T) {
+	ps := []proto.NodeID{"p1", "p2"}
+	for i := 0; i < 200; i++ {
+		log := memlog.New()
+		for _, r := range []Record{
+			{Kind: RecBegin, Tx: 1, Participants: ps},
+			{Kind: RecDecision, Tx: 1, Decision: proto.DecisionCommit},
+		} {
+			b, _ := json.Marshal(r)
+			log.Append(b)
+		}
+		tr := newQueueTransport(proto.Message{Type: proto.MsgQuery, From: "p1", To: "coord", Tx: 1})
+		c, err := New(Options{ID: "coord", Participants: ps, Transport: tr, Log: log, Config: testCfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// One Decision from recovery and one answering the Query.
+		eventually(t, "two Decisions to p1", time.Second, func() bool { return len(tr.decisionsTo("p1")) >= 2 })
+		c.Stop()
+		for _, d := range tr.decisionsTo("p1") {
+			if d != proto.DecisionCommit {
+				t.Fatalf("restart %d: p1 was sent %v for a logged commit (decisions %v)", i, d, tr.decisionsTo("p1"))
+			}
+		}
+	}
+}
