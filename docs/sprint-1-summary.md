@@ -20,12 +20,6 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 ## 2. Core component (Goal 1)
 
-*In 1-2 paragraphs, explain the current status of your core component. Some things you should highlight are the following:*
-
-- *What design decisions did you make, and why?*
-- *Did you make any changes to your specification from your proposal? If so, why?*
-- *How do you plan on implementing the remaining parts of your core component?*
-
 The coordinator runs on an event loop and implements the client API. On Commit it fsyncs BEGIN and then send Prepare to each participant and resends according to the resend interval. After PrepareTimeout, if a pariticipant has not sent a response or at any point in the vote any participant responds with abort, the commit aborts. It first fsyncs DECISION before sending a decision back to each participant, waits for acknowledgement, and then logs END. One of the design choices is that a coordinator will ignore a participant's query while it is in the middle of collecting votes to prevent any contradiction between the actual outcome of the voting and its current answer. Another design choice is on restart the coordinator reads it logs and aborts any BEGIN-only processes and resends any DECISION that has no END. 
 
 Another major component was the design of the write-ahead log. The log contains records of each transaction that contains the length, checksum, and payload. We expanded our deisgn choices from the proposal to also include a checksum to also include length, so a tail that is filled with zeros after a crash would not be read as a record. We also added a lock to the log files, so the remaining handles from a killed node cannot overwrite the restarted node's logs. 
@@ -36,15 +30,11 @@ Our next steps include adding cooperative termination, so that an in-doubt parti
 
 ## 3. Correctness testing (Goal 2)
 
-*In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
-
 In our network simulation (simnet), we simulated dropped, duplicated, delayed, reordered, and partitioned messages. To make failures reproducible during testing, we have one seed that produces every fault, so rerunning a test with the same seed reproduces its faults. We also created crash points and placed them before the vote is logged, after the vote is logged but before it is sent, and after a commit is applied but before DONE is logged. We also wrote a total of 51 unit tests for simnet, mockbook, and the participant. Reviewing each other's code and writing edge-case tests found several bugs, which are fixed now.
 
 Building upon simnet, we created a harness to orchestrate the 2PC system. The harness starts a coordinator and participants on simnet, kills and restarts nodes from their logs, and checks whether every participant reaches the same outcome. We wrote 48 tests for the WAL, coordinator and harness. The WAL tests cut a write off at every byte offset, corrupt the length, checksum and payload, and check that a second open of the same file fails. The coordinator tests use fake participants to cover no votes, prepare timeouts, lost and duplicate messages, Query, and a crash at each coordinator crash point followed by recovery. The end-to-end tests check atomicity by ensuring that all the participants agree, and idempotency by making sure that each seat is booked exactly once per committed transaction. We also include tests for durability, such as crashing the coordinator right after it logs a commit decision and a participant right after it logs its vote, for completion under message loss, and for network splits. Our code passes all 99 test cases.
 
 ## 4. Performance evaluation (Goal 2)
-
-*Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
 
 We measure commit latency, throughput, abort rate, logging cost, retry overhead, and the recovery time in these benchmarks. Each benchmark runs a full cluster including participants, a coordinator, and a mockbook (the fake booking service) on simnet with a fixed seed. The values are the medians of 5 runs (3 for recovery) on an Apple M3 Pro with macOS 14.5 and Go 1.25. The seventh metric from our proposal, how long participants block after a coordinator crash, needs cooperative termination, so we will measure it in Sprint 2. From `src/`, `go test -run '^$' -bench . -benchtime 1x ./bench/` checks that every benchmark runs; the commands that produced these numbers are in `docs/benchmarks.md`.
 
