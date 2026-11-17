@@ -46,7 +46,45 @@ Building upon simnet, we created a harness to orchestrate the 2PC system. The ha
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
 
-(TODO: su)
+We measure commit latency, throughput, abort rate, logging cost, retry overhead, and the recovery time in these benchmarks. Each benchmark runs a full cluster including participants, coordinators, and a mockbook (the fake booking service) on simnet with a fixed seed. The values are the medians of 5 runs on an Apple M3 Pro with macOS 14.5 and Go 1.25. You can run the benchmarks by running `go test -run '^$' -bench . -benchtime 1x ./bench/` from `src/`.
+
+**Commit latency vs. participants** - one client with in-memory logs
+
+| Participants | Median | p99 | Median vs. 1 participant |
+|---|---|---|---|
+| 1 | 13 µs | 46 µs | 1.0× |
+| 2 | 17 µs | 47 µs | 1.3× |
+| 4 | 28 µs | 86 µs | 2.1× |
+| 8 | 49 µs | 145 µs | 3.7× |
+
+**Throughput and aborts vs. clients** - 3 participants.  Low contention = 1,024 resources and high = 1 resource 
+
+| Clients | Low: commits/s | Low: aborted | High: commits/s | High: aborted |
+|---|---|---|---|---|
+| 1 | 41,100 | 0% | 42,000 | 0% |
+| 4 | 44,000 | 0.2% | 12,600 | 71.7% |
+| 16 | 43,500 | 1.3% | 2,770 | 93.6% |
+| 64 | 37,900 | 5.7% | 655 | 98.5% |
+
+**Cost of durability and message loss** - 3 participants, one client
+
+| Configuration | Messages/tx | fsyncs/tx | Median | p99 |
+|---|---|---|---|---|
+| In-memory log, no loss (baseline) | 12.0 | 0 | 21 µs | 48 µs |
+| Write-ahead log, no loss | 12.0 | 12 | 25.0 ms | 85 ms |
+| In-memory log, 5% loss | 13.1 | 0 | 75 µs | 40 ms |
+| In-memory log, 10% loss | 14.3 | 0 | 128 µs | 59 ms |
+| In-memory log, 20% loss | 16.8 | 0 | 20.0 ms | 119 ms |
+
+**Recovery after a coordinator crash** - 3 participants with a write-ahead log 
+
+| In-flight transactions | Recovery time | Per transaction |
+|---|---|---|
+| 1 | 14 ms | 14.4 ms |
+| 10 | 146 ms | 14.6 ms |
+| 100 | 1,666 ms | 16.7 ms |
+
+These benchmarks show us that durability is by far the largest cost in our system. Write-ahead log makes a commit about one thousand times slower, because 3 of its 12 fsyncs are on the commit path at about 8 ms each on macOS. No-wait locking is the next largest at high contention, where 64 clients abort 98.5% of transactions.
 
 ## 5. Demonstration application (Goal 3)
 
