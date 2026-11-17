@@ -1,6 +1,4 @@
-# P3 Sprint Summary Template
-
-Use this template for both sprint summaries. For each sprint, commit a single summary to your GitHub repo and mark all partners. Please keep your submission under two pages.
+# P3 Sprint 1 Summary
 
 | **Sprint** | 1 |
 |---|---|
