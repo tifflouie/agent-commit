@@ -2,11 +2,11 @@
 
 Use this template for both sprint summaries. For each sprint, commit a single summary to your GitHub repo and mark all partners. Please keep your submission under two pages.
 
-| **Sprint** | [1 or 2] |
+| **Sprint** | 1 |
 |---|---|
 | **Partner 1** | Tiffany Louie, tlouie2 |
 | **Partner 2** | Su Li, suli |
-| **Commit summarized** | [Commit hash of the state this summary describes] (TODO: su) |
+| **Commit summarized** | e343d50 |
 
 ## 1. Sprint goals and status
 
@@ -26,19 +26,21 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 - *Did you make any changes to your specification from your proposal? If so, why?*
 - *How do you plan on implementing the remaining parts of your core component?*
 
-(TODO: su)
+The coordinator runs on an event loop and implements the client API. On Commit it fsyncs BEGIN and then send Prepare to each participant and resends according to the resend interval. After PrepareTimeout, if a pariticipant has not sent a response or at any point in the vote any participant responds with abort, the commit aborts. It first fsyncs DECISION before sending a decision back to each participant, waits for acknowledgement, and then logs END. One of the design choices is that a coordinator will ignore a participant's query while it is in the middle of collecting votes to prevent any contradiction between the actual outcome of the voting and its current answer. Another design choice is on restart the coordinator reads it logs and aborts any BEGIN-only processes and resends any DECISION that has no END. 
+
+Another major component was the design of the write-ahead log. The log contains records of each transaction that contains the length, checksum, and payload. We expanded our deisgn choices from the proposal to also include a checksum to also include length, so a tail that is filled with zeros after a crash would not be read as a record. We also added a lock to the log files, so the remaining handles from a killed node cannot overwrite the restarted node's logs. 
 
 The participant wraps a Handler and runs on one event loop. We use no-wait locks ensure that if another transaction already holds a resource, the participant votes no instead of waiting. When the coordinator sends a Prepare message to the participants, each participant locks its resources, checks their availability, and fsyncs PREPARED before voting. When the coordinator makes a decision, each participant logs the decision, applies it, marks it as DONE, and acks. Note that if a message is sent multiple times, the receiver will send the same answer but will not apply it twice. One design choice we made is that when a participant restarts after a crash and if it looks at its log and see that it previously voted yes but has no decision, it sets the transaction's state to in-doubt, re-takes its locks, and asks the coordinator for the final decision. One change we made to our specification is that we divided our Handler into Resources and Prepare so that we lock the resources before checking availability, which keeps us from overbooking. We also check the Tp timeout when Prepare returns, to abort transactions that are taking too long.
 
-Our next steps include adding cooperative termination, so that an in-doubt participant can ask the other participants for the decision when the coordinator is down. We will also expand our testing to more than one transaction at a time.
+Our next steps include adding cooperative termination, so that an in-doubt participant can ask the other participants for the decision when the coordinator is down. We will also expand our testing to more than one transaction at a time, expanding on failure cases such as participant nodes replacement.  
 
 ## 3. Correctness testing (Goal 2)
 
 *In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
 
-(TODO: su)
+In our network simulation (simnet), we simulated dropped, duplicated, delayed, reordered, and partitioned messages. To make failures reproducible during testing, we have one seed that produces every fault, so rerunning a test with the same seed reproduces its faults. We also created crash points and placed them before the vote is logged, after the vote is logged but before it is sent, and after a commit is applied but before DONE is logged. We also wrote a total of 51 unit tests for simnet, mockbook, and the participant. Reviewing each other's code and writing edge-case tests found several bugs, which are fixed now.
 
-In our network simulation (simnet), we simulated dropped, duplicated, delayed, and reordered, partitioned messages. To make failures reproducible during testing, we have one seed that produces every fault, so rerunning a test with the same seed reproduces its faults. We also created crash points and placed them before the vote is logged, after the vote is logged but before it is sent, and after a commit is applied but before DONE is logged. We also wrote a total of 51 unit tests for simnet, mockbook, and the participant. Reviewing each other's code and writing edge-case tests found several bugs, which are fixed now.
+Building upon simnet, we created a harness to orchestrate the 2PC system. The harness starts a coordinator and participants on simnet, kills and restarts nodes from their logs, and checks whether every participant reaches the same outcome. We wrote 48 tests for the WAL, coordinator and harness. The WAL tests cut a write off at every byte offset, corrupt the length, checksum and payload, and check that a second open of the same file fails. The coordinator tests use fake participants to cover no votes, prepare timeouts, lost and duplicate messages, Query, and a crash at each coordinator crash point followed by recovery. The end-to-end tests check atomicity by ensuring that all the participants agree, and idempotency by making sure that each seat is booked exactly once per committed transaction. We also include tests for durability, such as crashing the coordinator right after it logs a commit decision and a participant right after it logs its vote, for completion under message loss, and for network splits. Our code passes all 99 test cases.
 
 ## 4. Performance evaluation (Goal 2)
 
