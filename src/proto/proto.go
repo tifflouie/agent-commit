@@ -1,6 +1,6 @@
 // Package proto holds the types and interfaces shared by the coordinator,
-// participants, client, harness, and tests. Frozen for Sprint 1: change only
-// when both partners agree.
+// participants, client, harness, and tests. Changed only in a freeze PR both
+// partners agree on (Sprint 1; Sprint 2 added cooperative termination).
 package proto
 
 import "time"
@@ -37,22 +37,29 @@ const (
 	MsgDecision                    // coord -> participant, carries Decision
 	MsgAck                         // participant -> coord: decision applied
 	MsgQuery                       // participant -> coord: "what happened to Tx?" (recovery)
+
+	// Cooperative termination (Sprint 2): an in-doubt participant asks the
+	// other participants in Tx once the coordinator has been silent for
+	// Config.TermTimeout.
+	MsgPeerQuery  // participant -> participant: "what happened to Tx?"
+	MsgPeerAnswer // participant -> participant, carries Decision; only a peer that can answer sends one
 )
 
 // Message is the only thing that crosses the network. Fields a given Type
-// doesn't use stay zero. Receivers must not mutate Ops.
+// doesn't use stay zero. Receivers must not mutate Ops or Participants.
 //
 // There are no message IDs. A message is identified by (Tx, Type, From):
 // each transaction sends one Prepare per participant, and resends are exact
 // copies. Every handler must treat a repeat as a no-op or repeat its earlier
 // reply.
 type Message struct {
-	Type     MsgType
-	From, To NodeID
-	Tx       TxID
-	Ops      [][]byte // MsgPrepare
-	Vote     Vote     // MsgVote
-	Decision Decision // MsgDecision
+	Type         MsgType
+	From, To     NodeID
+	Tx           TxID
+	Ops          [][]byte // MsgPrepare
+	Participants []NodeID // MsgPrepare: every participant in Tx, so an in-doubt one knows whom to ask
+	Vote         Vote     // MsgVote
+	Decision     Decision // MsgDecision, MsgPeerAnswer
 }
 
 // Transport is one node's endpoint on the network. Send never blocks and may
@@ -113,4 +120,5 @@ type Config struct {
 	PrepareTimeout time.Duration // coordinator: max wait for all votes
 	Tp             time.Duration // participant: abort alone if no yes vote sent within Tp of Prepare
 	ResendInterval time.Duration // coordinator resends decisions; participant resends queries
+	TermTimeout    time.Duration // participant: once in doubt this long, also ask its peers; 0 turns cooperative termination off
 }
