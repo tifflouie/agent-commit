@@ -447,6 +447,13 @@ func describe(m proto.Message) string {
 		what = "Ack"
 	case proto.MsgQuery:
 		what = "Query"
+	case proto.MsgPeerQuery:
+		what = "PeerQuery"
+	case proto.MsgPeerAnswer:
+		what = "PeerAnswer(abort)"
+		if m.Decision == proto.DecisionCommit {
+			what = "PeerAnswer(commit)"
+		}
 	default:
 		what = fmt.Sprintf("type %d", m.Type)
 	}
