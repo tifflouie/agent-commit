@@ -556,6 +556,34 @@ func TestCorruptLogFailsNew(t *testing.T) {
 	}
 }
 
+// Two transactions in doubt can't share a resource, so a log that says they
+// do makes New fail, rather than start one of them without its locks.
+func TestRecoveryLockConflictFailsNew(t *testing.T) {
+	log := memlog.New()
+	for _, tx := range []proto.TxID{1, 2} {
+		b, err := json.Marshal(Record{Kind: RecPrepared, Tx: tx, Resources: []proto.ResourceID{"seat"}, Vote: proto.VoteYes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		log.Append(b)
+	}
+	net := simnet.NewTest(t, simnet.Faults{})
+	ep := net.Endpoint("p1")
+	_, err := New(Options{ID: "p1", Coordinator: "coord", Transport: ep,
+		Log: log, Handler: mockbook.New(map[proto.ResourceID]int{"seat": 2}), Config: testConfig})
+	if err == nil {
+		t.Fatal("New with two in-doubt transactions on one seat: want an error")
+	}
+	select {
+	case _, open := <-ep.Recv():
+		if open {
+			t.Fatal("unexpected message on the failed node's endpoint")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("New failed but left the endpoint open")
+	}
+}
+
 // forgetfulHandler is a booking service that, like many real ones, keeps no
 // record of aborting a transaction it never prepared.
 type forgetfulHandler struct {
