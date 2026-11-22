@@ -92,7 +92,22 @@ func New(rec *Recorder) *Manager {
 // transaction that holds the resource. Resources tx already holds count as
 // free, so calling it again for the same tx is safe.
 func (m *Manager) TryLock(tx proto.TxID, rs []proto.ResourceID) (ok bool, holder proto.TxID) {
-	panic("TODO(tiffany)")
+	// Check every resource before taking any, so a refusal leaves nothing
+	// half-locked.
+	for _, r := range rs {
+		if h, taken := m.owner[r]; taken && h != tx {
+			return false, h
+		}
+	}
+	for _, r := range rs {
+		if _, taken := m.owner[r]; taken {
+			continue // already ours
+		}
+		m.owner[r] = tx
+		m.held[tx] = append(m.held[tx], r)
+		m.rec.add(Event{Op: OpLock, Tx: tx, Resource: r})
+	}
+	return true, 0
 }
 
 // Unlock releases every resource tx holds. Unlocking a tx that holds nothing
