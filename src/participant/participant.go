@@ -84,6 +84,11 @@ type Participant struct {
 // locks from the logged resource IDs, and only then starts accepting
 // messages. In-doubt transactions are resolved by sending MsgQuery.
 func New(o Options) (*Participant, error) {
+	if c := o.Config; c.TermTimeout != 0 && c.TermTimeout <= c.PrepareTimeout {
+		o.Transport.Close()
+		return nil, fmt.Errorf("participant %s: TermTimeout %v must be 0 or longer than PrepareTimeout %v",
+			o.ID, c.TermTimeout, c.PrepareTimeout)
+	}
 	p := &Participant{
 		o:        o,
 		resend:   o.Config.ResendInterval,
