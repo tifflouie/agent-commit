@@ -339,3 +339,52 @@ func TestIdempotency(t *testing.T) {
 	}
 	checkBookings(t, books, results, stock)
 }
+
+// Deadlock freedom: concurrent transactions each book a seat and a room on
+// both participants. The coordinator sends both Prepares at once and random
+// delays decide which lands first, so two transactions often reach p1 and p2
+// in opposite orders. With locks that wait, tx A would hold p1's locks while
+// waiting for p2's, and tx B would hold p2's while waiting for p1's, until
+// the coordinator's PrepareTimeout aborted both. That timeout breaks every
+// such cycle eventually, so finishing eventually proves nothing. With no-wait
+// locking the loser votes no at once, so every transaction finishes well
+// inside PrepareTimeout: none had to be timed out. Aborting counts as
+// finishing; under this much contention most transactions do.
+func TestDeadlockFreedom(t *testing.T) {
+	stock := map[proto.ResourceID]int{"seat": 100, "room": 100}
+	cl := start(t, Options{
+		NumParticipants: 2,
+		Capacity:        stock,
+		Faults:          simnet.Faults{MaxDelay: 5 * time.Millisecond},
+	})
+	both := []booking{{"p1", "seat"}, {"p1", "room"}, {"p2", "seat"}, {"p2", "room"}}
+	plans := make([][]booking, 40)
+	for i := range plans {
+		plans[i] = both
+	}
+	results := runAll(t, cl, plans, 8, nil)
+	if len(results) != len(plans) {
+		t.Fatalf("only %d of %d transactions finished", len(results), len(plans))
+	}
+	commits, aborts := counts(results)
+	t.Logf("%d committed, %d aborted", commits, aborts)
+	if aborts == 0 {
+		t.Fatal("no two transactions collided, so there was no deadlock to avoid")
+	}
+	for _, r := range results {
+		if r.took >= cl.Cfg.PrepareTimeout {
+			t.Errorf("tx %d took %v, past PrepareTimeout (%v): it was stuck until the coordinator timed it out", r.tx, r.took, cl.Cfg.PrepareTimeout)
+		}
+	}
+
+	// Most of them collided and aborted, but none left anything behind: a
+	// transaction on its own now commits.
+	last, err := run(cl, both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.decision != proto.DecisionCommit {
+		t.Fatalf("tx %d, run alone after the others, aborted: something they locked or held was never released", last.tx)
+	}
+	checkBookings(t, booksOf(cl), append(results, last), stock)
+}
