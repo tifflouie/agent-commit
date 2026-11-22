@@ -21,8 +21,8 @@ import (
 type Op int
 
 const (
-	Lock Op = iota + 1
-	Unlock
+	OpLock   Op = iota + 1 // Tx took Resource
+	OpUnlock               // Tx released Resource
 )
 
 // Event is one lock or unlock of one resource.
