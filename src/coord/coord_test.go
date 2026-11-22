@@ -3,6 +3,7 @@ package coord
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -66,9 +67,10 @@ type fakeNet struct {
 
 	cur      *fakeTransport
 	behave   map[proto.NodeID]behavior
-	dup      bool                          // deliver every reply twice
-	dropDec  map[proto.NodeID]int          // drop this many Decisions to a node
-	prepares map[proto.NodeID][]proto.TxID // Prepares received, in order
+	dup      bool                            // deliver every reply twice
+	dropDec  map[proto.NodeID]int            // drop this many Decisions to a node
+	prepares map[proto.NodeID][]proto.TxID   // Prepares received, in order
+	lists    map[proto.NodeID][]proto.NodeID // Participants on the last Prepare to a node
 	decided  map[proto.NodeID]map[proto.TxID]proto.Decision
 	decCount map[proto.NodeID]int // Decisions received (including repeats)
 	other    []proto.Message      // replies to Queries etc.
@@ -80,6 +82,7 @@ func newFakeNet(t *testing.T) *fakeNet {
 		behave:   make(map[proto.NodeID]behavior),
 		dropDec:  make(map[proto.NodeID]int),
 		prepares: make(map[proto.NodeID][]proto.TxID),
+		lists:    make(map[proto.NodeID][]proto.NodeID),
 		decided:  make(map[proto.NodeID]map[proto.TxID]proto.Decision),
 		decCount: make(map[proto.NodeID]int),
 	}
@@ -116,6 +119,7 @@ func (n *fakeNet) fromCoord(m proto.Message) {
 	switch m.Type {
 	case proto.MsgPrepare:
 		n.prepares[m.To] = append(n.prepares[m.To], m.Tx)
+		n.lists[m.To] = append([]proto.NodeID(nil), m.Participants...)
 		if !b.silent {
 			reply = &proto.Message{Type: proto.MsgVote, From: m.To, To: m.From, Tx: m.Tx, Vote: b.vote}
 		}
@@ -340,6 +344,33 @@ func TestPreparesOnlyStagedParticipants(t *testing.T) {
 	}
 	if got := r.net.prepared("p1"); len(got) != 0 {
 		t.Fatalf("p1 got Prepares %v but had no ops", got)
+	}
+}
+
+// Every Prepare names all of the transaction's participants (and nobody
+// else), so one left in doubt knows whom to ask. A resent Prepare is an exact
+// copy, list included.
+func TestPrepareCarriesParticipants(t *testing.T) {
+	r := newRig(t)
+	r.net.set(func(n *fakeNet) {
+		n.behave["p1"] = behavior{vote: proto.VoteYes}
+		n.behave["p3"] = behavior{silent: true}
+	})
+	tx := r.stageAll("p3", "p1") // staged out of order; the list is sorted
+	done := make(chan proto.Outcome)
+	go func() { out, _ := r.c.Commit(tx); done <- out }()
+	eventually(t, "a resent Prepare", time.Second, func() bool { return len(r.net.prepared("p3")) >= 2 })
+	r.net.set(func(n *fakeNet) { n.behave["p3"] = behavior{vote: proto.VoteYes} })
+	if out := <-done; out.Decision != proto.DecisionCommit {
+		t.Fatalf("outcome %+v", out)
+	}
+	want := []proto.NodeID{"p1", "p3"}
+	for _, p := range want {
+		var got []proto.NodeID
+		r.net.set(func(n *fakeNet) { got = n.lists[p] })
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Prepare to %s listed participants %v, want %v", p, got, want)
+		}
 	}
 }
 
