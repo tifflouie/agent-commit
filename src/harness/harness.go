@@ -28,6 +28,7 @@ import (
 
 	"p3/coord"
 	"p3/crash"
+	"p3/lockmanager"
 	"p3/memlog"
 	"p3/mockbook"
 	"p3/participant"
@@ -70,6 +71,7 @@ type node struct {
 	log     proto.Log
 	hooks   *crash.Hooks
 	handler proto.Handler
+	locks   *lockmanager.Recorder // participants only; survives restarts
 
 	coord *coord.Coordinator
 	part  *participant.Participant
@@ -149,6 +151,7 @@ func Start(t testing.TB, o Options) (*Cluster, error) {
 			if n.handler == nil {
 				n.handler = mockbook.New(o.Capacity)
 			}
+			n.locks = &lockmanager.Recorder{}
 		}
 		c.nodes[id] = n
 	}
@@ -212,6 +215,11 @@ func (c *Cluster) Book(id proto.NodeID) *mockbook.Service {
 
 // Hooks returns node id's crash hooks, which survive restarts.
 func (c *Cluster) Hooks(id proto.NodeID) *crash.Hooks { return c.node(id).hooks }
+
+// LockHistory returns every lock and unlock participant id's lock manager
+// made, across restarts. Each restart starts with an OpReset: the locks held
+// before it are gone.
+func (c *Cluster) LockHistory(id proto.NodeID) []lockmanager.Event { return c.node(id).locks.Events() }
 
 // Log returns node id's log while it is up (nil for a killed wal node).
 func (c *Cluster) Log(id proto.NodeID) proto.Log {
@@ -325,7 +333,7 @@ func (c *Cluster) Restart(id proto.NodeID) error {
 
 	p, err := participant.New(participant.Options{
 		ID: id, Coordinator: CoordID, Transport: tr,
-		Log: n.log, Handler: n.handler, Config: c.Cfg, Hooks: n.hooks,
+		Log: n.log, Handler: n.handler, Config: c.Cfg, Hooks: n.hooks, Locks: n.locks,
 	})
 	if err != nil {
 		return fmt.Errorf("harness: restart %s: %w", id, err)
