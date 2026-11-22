@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"p3/lockmanager"
 	"p3/mockbook"
 	"p3/proto"
 	"p3/simnet"
@@ -199,5 +200,58 @@ func TestConsistency(t *testing.T) {
 		}
 	})
 	mustCommitSome(t, results)
+	checkBookings(t, booksOf(cl), results, stock)
+}
+
+// checkLockHistory replays one participant's lock history and fails if two
+// transactions ever held the same resource at once. An OpReset means the
+// participant restarted, so every lock it held is gone.
+func checkLockHistory(t *testing.T, p proto.NodeID, events []lockmanager.Event) {
+	t.Helper()
+	owner := make(map[proto.ResourceID]proto.TxID)
+	locks := 0
+	for i, e := range events {
+		switch e.Op {
+		case lockmanager.OpReset:
+			owner = make(map[proto.ResourceID]proto.TxID)
+		case lockmanager.OpLock:
+			locks++
+			if h, held := owner[e.Resource]; held && h != e.Tx {
+				t.Fatalf("%s, event %d: tx %d locked %q while tx %d held it", p, i, e.Tx, e.Resource, h)
+			}
+			owner[e.Resource] = e.Tx
+		case lockmanager.OpUnlock:
+			if h := owner[e.Resource]; h != e.Tx {
+				t.Fatalf("%s, event %d: tx %d unlocked %q, which tx %d held", p, i, e.Tx, e.Resource, h)
+			}
+			delete(owner, e.Resource)
+		}
+	}
+	if locks == 0 {
+		t.Fatalf("%s took no locks, so there was nothing to check", p)
+	}
+	if len(owner) != 0 {
+		t.Errorf("%s still holds locks after every transaction finished: %v", p, owner)
+	}
+}
+
+// Isolation: many concurrent transactions over the same few resources. The
+// lock history never shows two transactions holding a resource at once, and
+// the bookings are what the committed transactions asked for, within stock.
+// Every booking adds one unit and stock is the only limit, so that is what
+// running the committed transactions one at a time, in any order, gives.
+func TestIsolation(t *testing.T) {
+	stock := map[proto.ResourceID]int{"seat": 2, "room": 1}
+	cl := start(t, Options{
+		Capacity: stock,
+		Faults:   simnet.Faults{Dup: 0.2, MaxDelay: 5 * time.Millisecond},
+	})
+	rng := rand.New(rand.NewSource(cl.Seed()))
+	plans := randomPlans(rng, 40, cl.Parts, []proto.ResourceID{"seat", "room"})
+	results := runAll(t, cl, plans, 8, nil)
+	mustCommitSome(t, results)
+	for _, p := range cl.Parts {
+		checkLockHistory(t, p, cl.LockHistory(p))
+	}
 	checkBookings(t, booksOf(cl), results, stock)
 }
