@@ -58,7 +58,7 @@ type Options struct {
 	// from Capacity.
 	Handlers map[proto.NodeID]proto.Handler
 	Capacity map[proto.ResourceID]int
-	Config   proto.Config // zero means DefaultConfig
+	Config   proto.Config // zero means DefaultConfig; see Start for a partly filled one
 	Faults   simnet.Faults
 	// Dir, if set, puts each node's wal file there. Otherwise logs are
 	// in-memory.
@@ -94,6 +94,18 @@ type Cluster struct {
 func Start(t testing.TB, o Options) (*Cluster, error) {
 	if o.Config == (proto.Config{}) {
 		o.Config = DefaultConfig
+	}
+	// A partly filled Config takes DefaultConfig's value for each zero
+	// timeout, so a test can set only the field it cares about. TermTimeout
+	// is the exception: 0 there means cooperative termination is off.
+	if o.Config.PrepareTimeout == 0 {
+		o.Config.PrepareTimeout = DefaultConfig.PrepareTimeout
+	}
+	if o.Config.Tp == 0 {
+		o.Config.Tp = DefaultConfig.Tp
+	}
+	if o.Config.ResendInterval == 0 {
+		o.Config.ResendInterval = DefaultConfig.ResendInterval
 	}
 	ps := o.Participants
 	if len(ps) == 0 {
