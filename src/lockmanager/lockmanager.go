@@ -4,20 +4,18 @@
 // on a lock and deadlock cannot happen. The cost is more aborts under
 // contention.
 //
-// The participant calls it from its event loop. History may be read from
-// another goroutine (the Isolation test does), so a Manager is safe for
-// concurrent use.
+// The participant calls it only from its event loop, so a Manager needs no
+// mutex. Tests that need the lock history (the Isolation test) give it a
+// Recorder; outside tests the Recorder is nil and nothing is recorded, like
+// a nil *crash.Hooks.
 //
-// Frozen API for Sprint 2. Owner: Tiffany.
+// Frozen API for Sprint 2; the bodies come in the lock manager PR.
+// Owner: Tiffany.
 package lockmanager
 
-import (
-	"sync"
+import "p3/proto"
 
-	"p3/proto"
-)
-
-// Op says whether an Event took or released a lock.
+// Op says what an Event recorded.
 type Op int
 
 const (
@@ -25,21 +23,31 @@ const (
 	OpUnlock               // Tx released Resource
 )
 
-// Event is one lock or unlock of one resource.
+// Event is one entry in a Recorder's history.
 type Event struct {
 	Op       Op
 	Tx       proto.TxID
 	Resource proto.ResourceID
 }
 
-// Manager holds which transaction owns each resource.
-type Manager struct {
-	mu sync.Mutex
-	// TODO(tiffany): owner of each resource, resources of each tx, history.
+// Recorder keeps a lock history. A nil *Recorder records nothing. It is safe
+// for concurrent use: the participant writes to it while a test reads it.
+type Recorder struct {
+	// TODO(tiffany): the events, behind a mutex.
 }
 
-// New returns a Manager with nothing locked.
-func New() *Manager {
+// Events returns a copy of the history, in the order it happened.
+func (r *Recorder) Events() []Event {
+	panic("TODO(tiffany)")
+}
+
+// Manager holds which transaction owns each resource.
+type Manager struct {
+	// TODO(tiffany): owner of each resource, resources of each tx, the Recorder.
+}
+
+// New returns a Manager with nothing locked. rec may be nil.
+func New(rec *Recorder) *Manager {
 	return &Manager{}
 }
 
@@ -54,12 +62,5 @@ func (m *Manager) TryLock(tx proto.TxID, rs []proto.ResourceID) (ok bool, holder
 // Unlock releases every resource tx holds. Unlocking a tx that holds nothing
 // does nothing.
 func (m *Manager) Unlock(tx proto.TxID) {
-	panic("TODO(tiffany)")
-}
-
-// History returns every lock and unlock so far, in the order they happened.
-// The Isolation test uses it to check that no two transactions ever held the
-// same resource at once.
-func (m *Manager) History() []Event {
 	panic("TODO(tiffany)")
 }
