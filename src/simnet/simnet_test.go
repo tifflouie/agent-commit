@@ -182,15 +182,19 @@ func TestDuplicateGetsItsOwnOps(t *testing.T) {
 	eps := open(n, "coord", "p1")
 	m := prep("p1", 1)
 	m.Ops = [][]byte{[]byte("book UA123"), []byte("seat 14C")}
+	m.Participants = []proto.NodeID{"p1", "p2"}
 	eps[0].Send(m)
 
 	got := recvN(t, eps[1], 2)
-	if !reflect.DeepEqual(got[0].Ops, m.Ops) || !reflect.DeepEqual(got[1].Ops, m.Ops) {
-		t.Fatalf("copies' Ops %q and %q, want %q", got[0].Ops, got[1].Ops, m.Ops)
+	for i, c := range got {
+		if !reflect.DeepEqual(c.Ops, m.Ops) || !reflect.DeepEqual(c.Participants, m.Participants) {
+			t.Fatalf("copy %d has Ops %q, Participants %v; want %q, %v", i, c.Ops, c.Participants, m.Ops, m.Participants)
+		}
 	}
 	got[0].Ops[0][0] = 'X'
-	if string(got[1].Ops[0]) != "book UA123" {
-		t.Fatalf("writing to one copy's Ops changed the other: %q", got[1].Ops[0])
+	got[0].Participants[0] = "pX"
+	if string(got[1].Ops[0]) != "book UA123" || got[1].Participants[0] != "p1" {
+		t.Fatalf("writing to one copy changed the other: Ops %q, Participants %v", got[1].Ops[0], got[1].Participants)
 	}
 }
 
