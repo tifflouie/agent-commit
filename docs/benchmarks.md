@@ -1,6 +1,8 @@
 # Benchmarks
 
-First numbers for the performance metrics in section 5 of the proposal. The
+Numbers for the performance metrics in section 5 of the proposal. Metrics 1–6
+are from Sprint 1; metric 7 was added in Sprint 2 with cooperative
+termination. The
 code is in `src/bench/bench_test.go`. Each benchmark runs a full cluster
 (coordinator, participants, mockbook) on simnet with a fixed seed.
 
@@ -8,11 +10,12 @@ code is in `src/bench/bench_test.go`. Each benchmark runs a full cluster
 cd src
 go test -run '^$' -bench 'CommitLatency|Throughput|Logging|Retry' -benchtime 2s -count 5 ./bench/
 go test -run '^$' -bench Recovery -benchtime 10x -count 3 ./bench/
+go test -run '^$' -bench Blocking -benchtime 10x -count 3 ./bench/
 ```
 
-The two runs take about 7 minutes. Each number below is the median over the
-runs (5 for metrics 1–5, 3 for recovery). Where the runs spread out, the range
-is in brackets. To check that every benchmark still runs, without measuring
+The three runs take about 9 minutes. Each number below is the median over the
+runs (5 for metrics 1–5, 3 for recovery and blocking). Where the runs spread
+out, the range is in brackets. To check that every benchmark still runs, without measuring
 anything:
 
 ```
@@ -22,7 +25,8 @@ go test -run '^$' -bench . -benchtime 1x ./bench/
 **Setup:**
 - Apple M3 Pro (11 cores), macOS 14.5, Go 1.25.0 `darwin/arm64`.
 - `PrepareTimeout` is 1s and `ResendInterval` is 20ms, so a lost message is
-  resent instead of aborting the transaction.
+  resent instead of aborting the transaction. Metric 7 uses its own, shorter
+  timeouts, listed in its section.
 - Except where noted, logs are in-memory and there are no network faults.
 
 ## 1. Commit latency vs. participants
@@ -144,8 +148,35 @@ log is quick. Most of the time goes to fsyncs:
 
 Group commit would cut this too.
 
-## 7. Blocking time (not measured yet)
+## 7. Blocking time with and without cooperative termination
 
-This compares how long prepared participants block after a coordinator crash,
-with and without cooperative termination. Cooperative termination is Sprint 2
-work, so this benchmark comes with it.
+3 participants. The coordinator logs commit, sends it to p1, and crashes
+(crash point `coord/after-partial-decision-send`). That leaves p2 and p3
+prepared, in doubt, and holding their locks. The coordinator restarts after a
+set downtime. The time runs from the crash until every participant has the
+outcome. Outcomes are polled every 2ms.
+
+This benchmark uses the test timeouts: `PrepareTimeout` 100ms, `ResendInterval`
+20ms, and `TermTimeout` 200ms. For the "off" runs `TermTimeout` is 0, which
+turns cooperative termination off.
+
+| Coordinator down for | Blocked, termination off | Blocked, termination on |
+|---|---|---|
+| 500 ms | 503 ms | 210 ms [208–210] |
+| 1 s | 1,004 ms | 210 ms [204–212] |
+| 2 s | 2,004 ms | 210 ms [208–214] |
+
+- **Off.** p2 and p3 are blocked for as long as the coordinator is down, plus
+  about 4ms for the restarted coordinator to resend the decision and for them
+  to apply it. This is the blocking problem of two-phase commit.
+- **On.** Blocking no longer depends on the downtime. p2 and p3 wait
+  `TermTimeout`, ask p1 on their next resend tick (every 20ms, so 10ms later
+  on average), and p1 answers commit. That is the 210ms.
+- **The knob.** `TermTimeout` sets the blocking time. It has to stay above
+  `PrepareTimeout`, or a participant could ask its peers while a live
+  coordinator is still collecting votes (see `docs/design.md`).
+- **What it can't fix.** A peer has to know the outcome. If the coordinator
+  crashes before sending its decision to anyone, every participant is in
+  doubt and they all block until it restarts, with or without cooperative
+  termination. `TestTerminationEveryoneInDoubt` in `src/harness` checks that
+  nobody guesses in that case.

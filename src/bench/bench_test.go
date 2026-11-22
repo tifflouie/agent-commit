@@ -2,11 +2,12 @@
 // proposal, on a full cluster (coordinator, participants, mockbook) over
 // simnet. Owner: Su.
 //
-// The numbers in docs/benchmarks.md come from these two runs (about 7
+// The numbers in docs/benchmarks.md come from these three runs (about 9
 // minutes on an M3 Pro), summarized as the median of the runs:
 //
 //	go test -run '^$' -bench 'CommitLatency|Throughput|Logging|Retry' -benchtime 2s -count 5 ./bench/
 //	go test -run '^$' -bench Recovery -benchtime 10x -count 3 ./bench/
+//	go test -run '^$' -bench Blocking -benchtime 10x -count 3 ./bench/
 //
 // To check that every benchmark still runs, without measuring anything:
 //
@@ -16,12 +17,10 @@
 // up next to ns/op in the usual go test output and can be fed to benchstat.
 // Every cluster uses a fixed seed, so message fault rolls repeat from run to
 // run; goroutine scheduling and fsync timing still vary.
-//
-// Metric 7 (blocking time with and without cooperative termination) waits on
-// cooperative termination, which is Sprint 2 work.
 package bench
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
@@ -30,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"p3/coord"
+	"p3/crash"
 	"p3/harness"
 	"p3/proto"
 	"p3/simnet"
@@ -70,16 +71,20 @@ type setup struct {
 	resources int // size of the resource pool
 	wal       bool
 	faults    simnet.Faults
+	config    proto.Config // zero means cfg
 }
 
 func start(b *testing.B, s setup) (*harness.Cluster, []proto.ResourceID) {
 	b.Helper()
 	rs := pool(s.resources)
+	if s.config == (proto.Config{}) {
+		s.config = cfg
+	}
 	o := harness.Options{
 		Seed:            seed,
 		NumParticipants: s.parts,
 		Capacity:        capacity(rs),
-		Config:          cfg,
+		Config:          s.config,
 		Faults:          s.faults,
 	}
 	if s.wal {
@@ -93,7 +98,8 @@ func start(b *testing.B, s setup) (*harness.Cluster, []proto.ResourceID) {
 }
 
 // tryCommit books resource r on every participant in one transaction. It is
-// safe to call from any goroutine.
+// safe to call from any goroutine. If Commit itself fails, the transaction ID
+// is still returned.
 func tryCommit(cl *harness.Cluster, r proto.ResourceID) (proto.TxID, proto.Outcome, error) {
 	c := cl.Client()
 	tx, err := c.Begin()
@@ -107,7 +113,7 @@ func tryCommit(cl *harness.Cluster, r proto.ResourceID) (proto.TxID, proto.Outco
 	}
 	out, err := c.Commit(tx)
 	if err != nil {
-		return 0, proto.Outcome{}, fmt.Errorf("Commit: %w", err)
+		return tx, proto.Outcome{}, fmt.Errorf("Commit: %w", err)
 	}
 	return tx, out, nil
 }
@@ -334,5 +340,66 @@ func BenchmarkRecovery(b *testing.B) {
 			}
 			b.ReportMetric(float64(total)/float64(b.N)/float64(time.Millisecond), "recover-ms")
 		})
+	}
+}
+
+// blockCfg is the timing for metric 7. The timeouts are the test-sized ones
+// (harness.DefaultConfig), so TermTimeout can be 2×PrepareTimeout and still
+// be well under the shortest time the coordinator stays down.
+var blockCfg = proto.Config{
+	PrepareTimeout: 100 * time.Millisecond,
+	Tp:             100 * time.Millisecond,
+	ResendInterval: 20 * time.Millisecond,
+	TermTimeout:    200 * time.Millisecond,
+}
+
+// Metric 7, blocking time: how long prepared participants stay blocked after
+// the coordinator crashes, with and without cooperative termination. The
+// coordinator logs commit, sends it to p1, and crashes
+// (coord/after-partial-decision-send), leaving p2 and p3 in doubt and holding
+// their locks. It restarts after a set downtime. The time measured is from the
+// crash until every participant has the outcome. With termination off
+// (TermTimeout = 0) that takes the restart; with it on, p2 and p3 ask p1 once
+// they have waited TermTimeout. In-memory logs, no network faults; outcomes
+// are polled every 2ms.
+func BenchmarkBlocking(b *testing.B) {
+	for _, term := range []string{"off", "on"} {
+		c := blockCfg
+		if term == "off" {
+			c.TermTimeout = 0
+		}
+		for _, down := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second} {
+			b.Run(fmt.Sprintf("term=%s/down=%v", term, down), func(b *testing.B) {
+				var total time.Duration
+				for i := 0; i < b.N; i++ {
+					b.StopTimer()
+					cl, rs := start(b, setup{parts: 3, resources: 1, config: c})
+					cl.Hooks(harness.CoordID).Arm(crash.CoordAfterPartialSend)
+					b.StartTimer()
+
+					tx, _, err := tryCommit(cl, rs[0])
+					if !errors.Is(err, coord.ErrStopped) {
+						b.Fatalf("Commit = %v, want the coordinator to crash", err)
+					}
+					crashed := time.Now()
+					restarted := false
+					for len(cl.Outcomes(tx)) < len(cl.Parts) {
+						if !restarted && time.Since(crashed) >= down {
+							if err := cl.Restart(harness.CoordID); err != nil {
+								b.Fatal(err)
+							}
+							restarted = true
+						}
+						time.Sleep(2 * time.Millisecond)
+					}
+					total += time.Since(crashed)
+
+					b.StopTimer()
+					cl.Close()
+					b.StartTimer()
+				}
+				b.ReportMetric(float64(total)/float64(b.N)/float64(time.Millisecond), "blocked-ms")
+			})
+		}
 	}
 }
