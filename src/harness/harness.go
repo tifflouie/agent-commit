@@ -63,6 +63,9 @@ type Options struct {
 	// Dir, if set, puts each node's wal file there. Otherwise logs are
 	// in-memory.
 	Dir string
+	// RecordLocks keeps every participant's lock history, across restarts,
+	// for LockHistory. Off by default, so benchmarks don't pay for it.
+	RecordLocks bool
 }
 
 type node struct {
@@ -71,7 +74,7 @@ type node struct {
 	log     proto.Log
 	hooks   *crash.Hooks
 	handler proto.Handler
-	locks   *lockmanager.Recorder // participants only; survives restarts
+	locks   *lockmanager.Recorder // participants with RecordLocks only; survives restarts
 
 	coord *coord.Coordinator
 	part  *participant.Participant
@@ -163,7 +166,9 @@ func Start(t testing.TB, o Options) (*Cluster, error) {
 			if n.handler == nil {
 				n.handler = mockbook.New(o.Capacity)
 			}
-			n.locks = &lockmanager.Recorder{}
+			if o.RecordLocks {
+				n.locks = &lockmanager.Recorder{}
+			}
 		}
 		c.nodes[id] = n
 	}
@@ -230,7 +235,7 @@ func (c *Cluster) Hooks(id proto.NodeID) *crash.Hooks { return c.node(id).hooks 
 
 // LockHistory returns every lock and unlock participant id's lock manager
 // made, across restarts. Each restart starts with an OpReset: the locks held
-// before it are gone.
+// before it are gone. It is nil unless the cluster started with RecordLocks.
 func (c *Cluster) LockHistory(id proto.NodeID) []lockmanager.Event { return c.node(id).locks.Events() }
 
 // Log returns node id's log while it is up (nil for a killed wal node).
