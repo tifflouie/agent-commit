@@ -105,11 +105,18 @@ func New(o Options) (*Participant, error) {
 		return nil, fmt.Errorf("participant %s: replay: %w", o.ID, err)
 	}
 	// Re-take the locks of every transaction still waiting for its decision
-	// before handling any message (TA 1).
+	// before handling any message (TA 1). This can't conflict: a resource
+	// changes hands only after its holder's DECISION is logged, so no two
+	// transactions replay as voted on one resource. If they do, the log isn't
+	// one we wrote, so refuse to start rather than run a prepared transaction
+	// without its locks.
 	for tx, t := range p.txs {
 		if t.phase == voted {
 			t.inDoubt = true
-			p.locks.TryLock(tx, t.resources) // can't conflict: they held these together before the crash
+			if ok, holder := p.locks.TryLock(tx, t.resources); !ok {
+				o.Transport.Close()
+				return nil, fmt.Errorf("participant %s: replay: tx %d is prepared on a resource tx %d also holds", o.ID, tx, holder)
+			}
 		}
 	}
 	go p.run()
