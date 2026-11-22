@@ -52,13 +52,14 @@ const (
 
 // txn is what the participant knows about one transaction.
 type txn struct {
-	phase     phase
-	vote      proto.Vote
-	resources []proto.ResourceID
-	decision  proto.Decision
-	logged    bool // DECISION record written
-	done      bool // decision applied through the Handler
-	inDoubt   bool // voted yes before a restart; resolved with MsgQuery
+	phase        phase
+	vote         proto.Vote
+	resources    []proto.ResourceID
+	participants []proto.NodeID // everyone in the transaction, from Prepare
+	decision     proto.Decision
+	logged       bool // DECISION record written
+	done         bool // decision applied through the Handler
+	inDoubt      bool // voted yes before a restart; resolved with MsgQuery
 }
 
 type Participant struct {
@@ -149,11 +150,12 @@ const (
 
 // Record is one participant log entry, JSON-encoded, one per Append.
 type Record struct {
-	Kind      RecordKind         `json:"k"`
-	Tx        proto.TxID         `json:"tx"`
-	Resources []proto.ResourceID `json:"rs,omitempty"` // PREPARED
-	Vote      proto.Vote         `json:"v,omitempty"`  // PREPARED
-	Decision  proto.Decision     `json:"d,omitempty"`  // DECISION
+	Kind         RecordKind         `json:"k"`
+	Tx           proto.TxID         `json:"tx"`
+	Resources    []proto.ResourceID `json:"rs,omitempty"` // PREPARED
+	Participants []proto.NodeID     `json:"ps,omitempty"` // PREPARED: everyone in Tx, so recovery knows whom to ask
+	Vote         proto.Vote         `json:"v,omitempty"`  // PREPARED
+	Decision     proto.Decision     `json:"d,omitempty"`  // DECISION
 }
 
 // replay rebuilds one transaction's state from a log record.
@@ -169,7 +171,7 @@ func (p *Participant) replay(b []byte) error {
 	}
 	switch rec.Kind {
 	case RecPrepared:
-		t.vote, t.resources = rec.Vote, rec.Resources
+		t.vote, t.resources, t.participants = rec.Vote, rec.Resources, rec.Participants
 		if rec.Vote == proto.VoteYes {
 			t.phase = voted
 		} else {
@@ -259,11 +261,12 @@ func (p *Participant) onPrepare(m proto.Message) {
 			vote = proto.VoteNo // too late to vote yes: abort on our own (Tp)
 		}
 	}
-	t := &txn{vote: vote, resources: rs}
+	ps := append([]proto.NodeID(nil), m.Participants...) // our own copy: messages are shared
+	t := &txn{vote: vote, resources: rs, participants: ps}
 	p.txs[m.Tx] = t
 
 	p.o.Hooks.Hit(crash.PartBeforeVoteLog)
-	p.append(Record{Kind: RecPrepared, Tx: m.Tx, Resources: rs, Vote: vote})
+	p.append(Record{Kind: RecPrepared, Tx: m.Tx, Resources: rs, Participants: ps, Vote: vote})
 	p.o.Hooks.Hit(crash.PartAfterVoteLog)
 
 	if vote == proto.VoteYes {
