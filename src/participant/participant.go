@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"p3/crash"
+	"p3/lockmanager"
 	"p3/proto"
 )
 
@@ -36,6 +37,10 @@ type Options struct {
 	Handler     proto.Handler
 	Config      proto.Config
 	Hooks       *crash.Hooks // nil outside tests
+	// Locks records every lock and unlock, across restarts, for the
+	// Isolation test. nil outside tests. Each run passes it to a fresh
+	// lockmanager.New once the participant uses the lock manager.
+	Locks *lockmanager.Recorder
 }
 
 type phase int
