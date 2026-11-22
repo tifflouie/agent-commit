@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,4 +255,87 @@ func TestIsolation(t *testing.T) {
 		checkLockHistory(t, p, cl.LockHistory(p))
 	}
 	checkBookings(t, booksOf(cl), results, stock)
+}
+
+// counting is a booking service that counts how many times the participant
+// applies each transaction's outcome (Commit or Abort).
+type counting struct {
+	*mockbook.Service
+	mu      sync.Mutex
+	applied map[proto.TxID]int
+}
+
+func newCounting(s *mockbook.Service) *counting {
+	return &counting{Service: s, applied: make(map[proto.TxID]int)}
+}
+
+func (c *counting) Commit(tx proto.TxID) error {
+	c.count(tx)
+	return c.Service.Commit(tx)
+}
+
+func (c *counting) Abort(tx proto.TxID) error {
+	c.count(tx)
+	return c.Service.Abort(tx)
+}
+
+func (c *counting) count(tx proto.TxID) {
+	c.mu.Lock()
+	c.applied[tx]++
+	c.mu.Unlock()
+}
+
+// check fails for every transaction applied more than once.
+func (c *counting) check(t *testing.T, p proto.NodeID) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for tx, n := range c.applied {
+		if n > 1 {
+			t.Errorf("%s applied tx %d's outcome %d times", p, tx, n)
+		}
+	}
+}
+
+// Idempotency: every message is duplicated and delayed, so copies also
+// arrive out of order, and acks are dropped for a while so the coordinator
+// keeps resending its decisions. No participant applies any transaction's
+// outcome more than once, and bookings still equal the committed units.
+func TestIdempotency(t *testing.T) {
+	stock := map[proto.ResourceID]int{"seat": 3, "room": 3}
+	books := make(map[proto.NodeID]*mockbook.Service)
+	counters := make(map[proto.NodeID]*counting)
+	handlers := make(map[proto.NodeID]proto.Handler)
+	for _, p := range []proto.NodeID{"p1", "p2", "p3"} {
+		books[p] = mockbook.New(stock)
+		counters[p] = newCounting(books[p])
+		handlers[p] = counters[p]
+	}
+	cl := start(t, Options{
+		Handlers: handlers,
+		Faults:   simnet.Faults{Dup: 1, MaxDelay: 10 * time.Millisecond},
+	})
+	var droppedAcks atomic.Int64
+	keepAcks := cl.Net.DropIf(func(m proto.Message) bool {
+		if m.Type == proto.MsgAck {
+			droppedAcks.Add(1)
+			return true
+		}
+		return false
+	})
+
+	rng := rand.New(rand.NewSource(cl.Seed()))
+	plans := randomPlans(rng, 20, cl.Parts, []proto.ResourceID{"seat", "room"})
+	results := runAll(t, cl, plans, 4, nil)
+	time.Sleep(10 * cl.Cfg.ResendInterval) // the coordinator keeps resending decisions nobody acks
+	keepAcks()
+
+	if n := droppedAcks.Load(); n <= int64(len(results)) {
+		t.Fatalf("only %d acks dropped for %d transactions, so the coordinator never had to resend", n, len(results))
+	}
+	mustCommitSome(t, results)
+	for p, c := range counters {
+		c.check(t, p)
+	}
+	checkBookings(t, books, results, stock)
 }
