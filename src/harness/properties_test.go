@@ -1,0 +1,203 @@
+package harness
+
+// Property tests for Sprint 2, from the proposal's evaluation plan:
+// Consistency, Isolation, Idempotency, and Deadlock freedom. Each runs many
+// transactions at once under faults, then checks its property over
+// everything that happened. Random choices come from the cluster's seed, so
+// a failing run replays with SEED=<n>. Owner: Tiffany.
+
+import (
+	"fmt"
+	"math/rand"
+	"sync"
+	"testing"
+	"time"
+
+	"p3/mockbook"
+	"p3/proto"
+	"p3/simnet"
+)
+
+// booking is one op a transaction stages: one unit of res on part.
+type booking struct {
+	part proto.NodeID
+	res  proto.ResourceID
+}
+
+// result is one finished transaction.
+type result struct {
+	tx       proto.TxID
+	ops      []booking
+	decision proto.Decision
+	took     time.Duration // from Commit until every participant had the outcome
+}
+
+// randomPlans makes n transactions, each booking 1 to 3 units of resources
+// from res on random participants. rng comes from the cluster's seed.
+func randomPlans(rng *rand.Rand, n int, parts []proto.NodeID, res []proto.ResourceID) [][]booking {
+	plans := make([][]booking, n)
+	for i := range plans {
+		for k := 1 + rng.Intn(3); k > 0; k-- {
+			plans[i] = append(plans[i], booking{parts[rng.Intn(len(parts))], res[rng.Intn(len(res))]})
+		}
+	}
+	return plans
+}
+
+// runAll runs every plan as one transaction, on clients goroutines at once.
+// If mid isn't nil, it runs once halfway through handing out the plans,
+// while transactions are still in flight. It returns every transaction with
+// the outcome its participants agreed on.
+func runAll(t *testing.T, cl *Cluster, plans [][]booking, clients int, mid func()) []result {
+	t.Helper()
+	work := make(chan []booking)
+	go func() {
+		for i, p := range plans {
+			if mid != nil && i == len(plans)/2 {
+				mid()
+			}
+			work <- p
+		}
+		close(work)
+	}()
+	var (
+		mu  sync.Mutex
+		out []result
+		wg  sync.WaitGroup
+	)
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ops := range work {
+				r, err := run(cl, ops)
+				if err != nil {
+					t.Error(err) // not Fatal: this isn't the test's goroutine
+					continue
+				}
+				mu.Lock()
+				out = append(out, r)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// run stages ops as one transaction, commits it, and waits until every
+// participant it touches has the outcome, which must be the one Commit
+// returned.
+func run(cl *Cluster, ops []booking) (result, error) {
+	c := cl.Client()
+	tx, err := c.Begin()
+	if err != nil {
+		return result{}, fmt.Errorf("Begin: %w", err)
+	}
+	inTx := map[proto.NodeID]bool{}
+	for _, b := range ops {
+		if err := c.Stage(tx, b.part, []byte(b.res)); err != nil {
+			return result{}, fmt.Errorf("tx %d: Stage: %w", tx, err)
+		}
+		inTx[b.part] = true
+	}
+	start := time.Now()
+	out, err := c.Commit(tx)
+	if err != nil {
+		return result{}, fmt.Errorf("tx %d: Commit: %w", tx, err)
+	}
+	var ps []proto.NodeID
+	for p := range inTx {
+		ps = append(ps, p)
+	}
+	d, err := cl.WaitOutcome(tx, ps, wait)
+	if err != nil {
+		return result{}, err
+	}
+	if d != out.Decision {
+		return result{}, fmt.Errorf("tx %d: Commit returned %v but the participants reached %v", tx, out.Decision, d)
+	}
+	return result{tx: tx, ops: ops, decision: d, took: time.Since(start)}, nil
+}
+
+// booksOf returns each participant's booking service.
+func booksOf(cl *Cluster) map[proto.NodeID]*mockbook.Service {
+	m := make(map[proto.NodeID]*mockbook.Service)
+	for _, p := range cl.Parts {
+		m[p] = cl.Book(p)
+	}
+	return m
+}
+
+// counts returns how many transactions committed and how many aborted.
+func counts(results []result) (commits, aborts int) {
+	for _, r := range results {
+		if r.decision == proto.DecisionCommit {
+			commits++
+		} else {
+			aborts++
+		}
+	}
+	return commits, aborts
+}
+
+// mustCommitSome fails the test if nothing committed, since then there would
+// be no bookings to check.
+func mustCommitSome(t *testing.T, results []result) {
+	t.Helper()
+	commits, aborts := counts(results)
+	t.Logf("%d committed, %d aborted", commits, aborts)
+	if commits == 0 {
+		t.Fatal("no transaction committed, so there was nothing to check")
+	}
+}
+
+// checkBookings checks each booking service once every transaction has
+// finished: every resource has exactly the units its committed transactions
+// asked for, never more than its stock, and no hold is left behind.
+func checkBookings(t *testing.T, books map[proto.NodeID]*mockbook.Service, results []result, stock map[proto.ResourceID]int) {
+	t.Helper()
+	want := make(map[booking]int)
+	for _, r := range results {
+		if r.decision == proto.DecisionCommit {
+			for _, b := range r.ops {
+				want[b]++
+			}
+		}
+	}
+	for p, s := range books {
+		for res, n := range stock {
+			got := s.Bookings(res)
+			if w := want[booking{p, res}]; got != w {
+				t.Errorf("%s booked %d of %q, but committed transactions asked for %d", p, got, res, w)
+			}
+			if got > n {
+				t.Errorf("%s overbooked %q: %d of %d", p, res, got, n)
+			}
+			if h := s.Held(res); h != 0 {
+				t.Errorf("%s still holds %d of %q after every transaction finished", p, h, res)
+			}
+		}
+	}
+}
+
+// Consistency: many random bookings, many of them sold out, with dropped,
+// duplicated and delayed messages and a participant restarted mid-run. The
+// inventory invariants hold at the end: nothing is booked past its stock,
+// every booking belongs to a committed transaction, and no hold is left.
+func TestConsistency(t *testing.T) {
+	stock := map[proto.ResourceID]int{"seat": 3, "room": 2, "car": 1}
+	cl := start(t, Options{
+		Capacity: stock,
+		Faults:   simnet.Faults{Drop: 0.05, Dup: 0.05, MaxDelay: 5 * time.Millisecond},
+	})
+	rng := rand.New(rand.NewSource(cl.Seed()))
+	plans := randomPlans(rng, 40, cl.Parts, []proto.ResourceID{"seat", "room", "car"})
+	results := runAll(t, cl, plans, 4, func() {
+		if err := cl.Restart("p2"); err != nil {
+			t.Error(err)
+		}
+	})
+	mustCommitSome(t, results)
+	checkBookings(t, booksOf(cl), results, stock)
+}
