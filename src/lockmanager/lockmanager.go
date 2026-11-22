@@ -71,13 +71,20 @@ func (r *Recorder) Events() []Event {
 
 // Manager holds which transaction owns each resource.
 type Manager struct {
-	// TODO(tiffany): owner of each resource, resources of each tx, the Recorder.
+	owner map[proto.ResourceID]proto.TxID   // resource -> transaction holding it
+	held  map[proto.TxID][]proto.ResourceID // transaction -> resources it holds
+	rec   *Recorder
 }
 
 // New returns a Manager with nothing locked. rec may be nil; if it isn't, New
 // records an OpReset, since a new Manager means every earlier lock is gone.
 func New(rec *Recorder) *Manager {
-	return &Manager{}
+	rec.add(Event{Op: OpReset})
+	return &Manager{
+		owner: make(map[proto.ResourceID]proto.TxID),
+		held:  make(map[proto.TxID][]proto.ResourceID),
+		rec:   rec,
+	}
 }
 
 // TryLock takes every resource in rs for tx, or none of them if another
