@@ -335,49 +335,72 @@ func TestIsolation(t *testing.T) {
 }
 
 // counting is a booking service that counts how many times the participant
-// applies each transaction's outcome (Commit or Abort).
+// applies each transaction's outcome (Commit or Abort), one run of the
+// participant at a time. Recovery repeats the Abort of every transaction that
+// voted no, on purpose: a no vote logs no DONE, and Abort is safe to repeat.
+// So repeats are counted within a run, and only Commit is counted across
+// runs: a clean restart never lands between a commit and its DONE record.
 type counting struct {
 	*mockbook.Service
 	mu      sync.Mutex
-	applied map[proto.TxID]int
+	runs    []map[proto.TxID]int // Commit and Abort calls per tx, one map per run
+	commits map[proto.TxID]int   // Commit calls per tx, across every run
 }
 
 func newCounting(s *mockbook.Service) *counting {
-	return &counting{Service: s, applied: make(map[proto.TxID]int)}
+	c := &counting{Service: s, commits: make(map[proto.TxID]int)}
+	c.newRun()
+	return c
+}
+
+// newRun starts counting a new run. Call it while the participant is down,
+// between Kill and Restart.
+func (c *counting) newRun() {
+	c.mu.Lock()
+	c.runs = append(c.runs, make(map[proto.TxID]int))
+	c.mu.Unlock()
 }
 
 func (c *counting) Commit(tx proto.TxID) error {
-	c.count(tx)
+	c.mu.Lock()
+	c.runs[len(c.runs)-1][tx]++
+	c.commits[tx]++
+	c.mu.Unlock()
 	return c.Service.Commit(tx)
 }
 
 func (c *counting) Abort(tx proto.TxID) error {
-	c.count(tx)
+	c.mu.Lock()
+	c.runs[len(c.runs)-1][tx]++
+	c.mu.Unlock()
 	return c.Service.Abort(tx)
 }
 
-func (c *counting) count(tx proto.TxID) {
-	c.mu.Lock()
-	c.applied[tx]++
-	c.mu.Unlock()
-}
-
-// check fails for every transaction applied more than once.
+// check fails for every outcome applied twice in one run, and every commit
+// applied twice at all.
 func (c *counting) check(t *testing.T, p proto.NodeID) {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for tx, n := range c.applied {
+	for i, run := range c.runs {
+		for tx, n := range run {
+			if n > 1 {
+				t.Errorf("%s applied tx %d's outcome %d times in run %d", p, tx, n, i+1)
+			}
+		}
+	}
+	for tx, n := range c.commits {
 		if n > 1 {
-			t.Errorf("%s applied tx %d's outcome %d times", p, tx, n)
+			t.Errorf("%s committed tx %d %d times", p, tx, n)
 		}
 	}
 }
 
 // Idempotency: every message is duplicated and delayed, so copies also
-// arrive out of order, and acks are dropped for a while so the coordinator
-// keeps resending its decisions. No participant applies any transaction's
-// outcome more than once, and bookings still equal the committed units.
+// arrive out of order, acks are dropped for a while so the coordinator keeps
+// resending its decisions, p2 restarts halfway through, and everyone
+// restarts at the end. No participant applies an outcome twice in one run or
+// a commit twice at all, and bookings still equal the committed units.
 func TestIdempotency(t *testing.T) {
 	stock := map[proto.ResourceID]int{"seat": 3, "room": 3}
 	books := make(map[proto.NodeID]*mockbook.Service)
@@ -401,9 +424,24 @@ func TestIdempotency(t *testing.T) {
 		return false
 	})
 
+	restart := func(p proto.NodeID) {
+		if err := cl.Kill(p); err != nil {
+			t.Error(err)
+		}
+		counters[p].newRun()
+		if err := cl.Restart(p); err != nil {
+			t.Error(err)
+		}
+	}
+
 	rng := rand.New(rand.NewSource(cl.Seed()))
 	plans := randomPlans(rng, 20, cl.Parts, []proto.ResourceID{"seat", "room"})
-	results := runAll(t, cl, plans, 4, nil)
+	results := runAll(t, cl, plans, 4, func() { restart("p2") })
+	// Restart everyone once every transaction is done, so recovery also runs
+	// over logs full of finished transactions.
+	for _, p := range cl.Parts {
+		restart(p)
+	}
 	time.Sleep(10 * cl.Cfg.ResendInterval) // the coordinator keeps resending decisions nobody acks
 	keepAcks()
 
