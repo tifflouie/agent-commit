@@ -76,3 +76,36 @@ func TestTryLockAgainBySameTx(t *testing.T) {
 		t.Fatalf("locking again changed the history\n got %v\nwant %v", got, want)
 	}
 }
+
+func TestUnlockReleasesEverything(t *testing.T) {
+	m := New(nil)
+	m.TryLock(1, []proto.ResourceID{"seat", "room"})
+	m.Unlock(1)
+	m.Unlock(1) // unlocking again does nothing
+	m.Unlock(9) // nor does unlocking a tx that holds nothing
+	if ok, _ := m.TryLock(2, []proto.ResourceID{"seat", "room"}); !ok {
+		t.Fatal("resources still held after Unlock")
+	}
+}
+
+func TestRecorderKeepsHistoryAcrossRestarts(t *testing.T) {
+	rec := &Recorder{}
+	m := New(rec)
+	m.TryLock(1, []proto.ResourceID{"seat"})
+	m.TryLock(2, []proto.ResourceID{"seat"}) // refused: records nothing
+	// A restart: the old Manager is gone with its locks, the Recorder stays.
+	m = New(rec)
+	m.TryLock(2, []proto.ResourceID{"seat"})
+	m.Unlock(2)
+
+	want := []Event{
+		{Op: OpReset},
+		{Op: OpLock, Tx: 1, Resource: "seat"},
+		{Op: OpReset},
+		{Op: OpLock, Tx: 2, Resource: "seat"},
+		{Op: OpUnlock, Tx: 2, Resource: "seat"},
+	}
+	if got := rec.Events(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("history\n got %v\nwant %v", got, want)
+	}
+}
