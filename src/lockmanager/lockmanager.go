@@ -14,7 +14,6 @@
 // every run of a participant the same Recorder. Outside tests the Recorder
 // is nil and nothing is recorded, like a nil *crash.Hooks.
 //
-// Frozen API for Sprint 2; the bodies come in the lock manager PR.
 // Owner: Tiffany.
 package lockmanager
 
@@ -113,5 +112,9 @@ func (m *Manager) TryLock(tx proto.TxID, rs []proto.ResourceID) (ok bool, holder
 // Unlock releases every resource tx holds. Unlocking a tx that holds nothing
 // does nothing.
 func (m *Manager) Unlock(tx proto.TxID) {
-	panic("TODO(tiffany)")
+	for _, r := range m.held[tx] {
+		delete(m.owner, r)
+		m.rec.add(Event{Op: OpUnlock, Tx: tx, Resource: r})
+	}
+	delete(m.held, tx)
 }
