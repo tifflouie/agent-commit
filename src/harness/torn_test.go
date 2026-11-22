@@ -21,7 +21,7 @@ import (
 // crash: the only seat is free for the next transaction.
 func TestTornPreparedRecordAborts(t *testing.T) {
 	dir := t.TempDir()
-	cl := start(t, Options{Capacity: map[proto.ResourceID]int{"seat": 1}, Dir: dir})
+	cl := start(t, Options{Capacity: map[proto.ResourceID]int{"seat": 1}, Dir: dir, Config: diskConfig()})
 	cl.Hooks("p2").Arm(crash.PartAfterVoteLog)
 	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
 	if err != nil || out.Decision != proto.DecisionAbort || out.Reason != "prepare timeout" {

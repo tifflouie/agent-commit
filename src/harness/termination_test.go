@@ -132,14 +132,24 @@ func TestTerminationOffBlocksUntilRestart(t *testing.T) {
 // Case 1 again, but p2 also crashes and restarts while the coordinator is
 // down. Its memory is gone; the participant list in its PREPARED record is
 // what tells it to ask p1. Logs are wal files, so the list is read from disk.
+//
+// On disk PrepareTimeout is the longer one from diskConfig, and TermTimeout
+// has to be longer still, so this test waits over a second for p2 and p3 to
+// start asking.
 func TestTerminationAfterParticipantRestart(t *testing.T) {
-	cl := start(t, Options{Capacity: capacity, Config: termConfig(), Dir: t.TempDir()})
+	cfg := diskConfig()
+	cfg.TermTimeout = cfg.PrepareTimeout + 2*DefaultConfig.PrepareTimeout
+	cl := start(t, Options{Capacity: capacity, Config: cfg, Dir: t.TempDir()})
 	tx := bookUntilCrash(t, cl, crash.CoordAfterPartialSend)
 	if err := cl.Restart("p2"); err != nil {
 		t.Fatal(err)
 	}
 
-	if d := waitOutcome(t, cl, tx); d != proto.DecisionCommit {
+	d, err := cl.WaitOutcome(tx, cl.Parts, 3*cfg.TermTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d != proto.DecisionCommit {
 		t.Fatalf("participants decided %v, want the commit p1 received", d)
 	}
 	checkCoordDown(t, cl)
