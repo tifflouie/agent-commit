@@ -236,25 +236,102 @@ func checkLockHistory(t *testing.T, p proto.NodeID, events []lockmanager.Event) 
 	}
 }
 
+// exclusive is a booking service that watches for two transactions inside
+// one resource at once. A transaction is inside a resource from the Prepare
+// that votes yes until its Commit or Abort. The lock history only shows locks
+// the lock manager granted, so it can't see a participant that calls Prepare
+// without the lock. This sees every Prepare the participant makes.
+type exclusive struct {
+	*mockbook.Service
+	mu     sync.Mutex
+	inside map[proto.ResourceID]proto.TxID
+	bad    []string
+}
+
+func newExclusive(s *mockbook.Service) *exclusive {
+	return &exclusive{Service: s, inside: make(map[proto.ResourceID]proto.TxID)}
+}
+
+func (e *exclusive) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
+	rs, _ := e.Service.Resources(tx, ops)
+	e.mu.Lock()
+	for _, r := range rs {
+		if h, in := e.inside[r]; in && h != tx {
+			e.bad = append(e.bad, fmt.Sprintf("tx %d prepared %q while tx %d was inside it", tx, r, h))
+		}
+		e.inside[r] = tx
+	}
+	e.mu.Unlock()
+	v := e.Service.Prepare(tx, ops)
+	if v != proto.VoteYes {
+		e.leave(tx)
+	}
+	return v
+}
+
+func (e *exclusive) Commit(tx proto.TxID) error {
+	e.leave(tx)
+	return e.Service.Commit(tx)
+}
+
+func (e *exclusive) Abort(tx proto.TxID) error {
+	e.leave(tx)
+	return e.Service.Abort(tx)
+}
+
+// leave marks tx as outside every resource.
+func (e *exclusive) leave(tx proto.TxID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for r, h := range e.inside {
+		if h == tx {
+			delete(e.inside, r)
+		}
+	}
+}
+
+// check fails for every time two transactions were inside one resource.
+func (e *exclusive) check(t *testing.T, p proto.NodeID) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, b := range e.bad {
+		t.Errorf("%s: %s", p, b)
+	}
+}
+
 // Isolation: many concurrent transactions over the same few resources. The
-// lock history never shows two transactions holding a resource at once, and
-// the bookings are what the committed transactions asked for, within stock.
-// Every booking adds one unit and stock is the only limit, so that is what
-// running the committed transactions one at a time, in any order, gives.
+// booking service never sees a Prepare for a resource another transaction is
+// inside, the lock history never shows one resource granted to two
+// transactions or a lock left behind, and the bookings are what the committed
+// transactions asked for, within stock. Every booking adds one unit and stock
+// is the only limit, so that last check is what running the committed
+// transactions one at a time, in any order, gives.
 func TestIsolation(t *testing.T) {
 	stock := map[proto.ResourceID]int{"seat": 2, "room": 1}
+	books := make(map[proto.NodeID]*mockbook.Service)
+	guards := make(map[proto.NodeID]*exclusive)
+	handlers := make(map[proto.NodeID]proto.Handler)
+	for _, p := range []proto.NodeID{"p1", "p2", "p3"} {
+		books[p] = mockbook.New(stock)
+		guards[p] = newExclusive(books[p])
+		handlers[p] = guards[p]
+	}
 	cl := start(t, Options{
-		Capacity: stock,
+		Handlers: handlers,
 		Faults:   simnet.Faults{Dup: 0.2, MaxDelay: 5 * time.Millisecond},
 	})
 	rng := rand.New(rand.NewSource(cl.Seed()))
 	plans := randomPlans(rng, 40, cl.Parts, []proto.ResourceID{"seat", "room"})
 	results := runAll(t, cl, plans, 8, nil)
 	mustCommitSome(t, results)
+	for p, g := range guards {
+		g.check(t, p)
+	}
 	for _, p := range cl.Parts {
 		checkLockHistory(t, p, cl.LockHistory(p))
 	}
-	checkBookings(t, booksOf(cl), results, stock)
+	checkBookings(t, books, results, stock)
 }
 
 // counting is a booking service that counts how many times the participant
