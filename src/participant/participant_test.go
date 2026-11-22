@@ -629,3 +629,30 @@ func TestPreparedRecordKeepsParticipants(t *testing.T) {
 		t.Fatalf("PREPARED record has Participants %v, want %v", got, ps)
 	}
 }
+
+// A TermTimeout no longer than PrepareTimeout would let a peer that hasn't
+// voted yet abort a transaction the live coordinator could still commit, so
+// New refuses it and takes the node off the network. 0 (off) is fine.
+func TestTermTimeoutMustExceedPrepareTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		term time.Duration
+		ok   bool
+	}{
+		{0, true},
+		{testConfig.PrepareTimeout / 2, false},
+		{testConfig.PrepareTimeout, false},
+		{3 * testConfig.PrepareTimeout, true},
+	} {
+		cfg := testConfig
+		cfg.TermTimeout = tc.term
+		net := simnet.NewTest(t, simnet.Faults{})
+		p, err := New(Options{ID: "p1", Coordinator: "coord", Transport: net.Endpoint("p1"),
+			Log: memlog.New(), Handler: mockbook.New(nil), Config: cfg})
+		if (err == nil) != tc.ok {
+			t.Fatalf("TermTimeout %v: err = %v, want ok = %v", tc.term, err, tc.ok)
+		}
+		if p != nil {
+			p.Stop()
+		}
+	}
+}
