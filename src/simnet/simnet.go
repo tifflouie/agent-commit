@@ -1,6 +1,6 @@
 // Package simnet is the in-memory, fault-injecting network. Every random
 // choice comes from one seeded RNG; tests print Seed() on failure. When
-// duplicating a message, deep-copy Ops. Owner: Tiffany.
+// duplicating a message, deep-copy Ops and Participants. Owner: Tiffany.
 package simnet
 
 import (
@@ -333,6 +333,9 @@ func (n *Network) send(from *endpoint, m proto.Message) {
 	if dupRoll < n.faults.Dup {
 		dup := m
 		dup.Ops = cloneOps(m.Ops)
+		if m.Participants != nil {
+			dup.Participants = append([]proto.NodeID(nil), m.Participants...)
+		}
 		copies = append(copies, dup)
 		delays = append(delays, n.delay(d2))
 		n.stats.Duplicated++
