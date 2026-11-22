@@ -2,13 +2,17 @@
 // Each op is the name of a resource to book one unit of. Its state lives
 // outside the participant node, so it survives Kill/Restart, and Commit and
 // Abort are no-ops when repeated for the same tx. Owner: Tiffany.
+//
+// To make a participant vote no, give a resource no spare units: New with
+// capacity {"seat-14C": 0}, or let another transaction hold the last unit.
 package mockbook
 
 import (
 	"fmt"
-	"p3/proto"
 	"sort"
 	"sync"
+
+	"p3/proto"
 )
 
 type state int
@@ -51,6 +55,15 @@ func (s *Service) Bookings(r proto.ResourceID) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.booked[r]
+}
+
+// Held returns how many units of r are on hold for prepared transactions
+// that haven't committed or aborted yet. Tests use it to check that every
+// hold was released.
+func (s *Service) Held(r proto.ResourceID) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.onHold[r]
 }
 
 // Resources returns the distinct resources tx's ops name, sorted so locks are
