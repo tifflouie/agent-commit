@@ -38,8 +38,7 @@ type Options struct {
 	Config      proto.Config
 	Hooks       *crash.Hooks // nil outside tests
 	// Locks records every lock and unlock, across restarts, for the
-	// Isolation test. nil outside tests. Each run passes it to a fresh
-	// lockmanager.New once the participant uses the lock manager.
+	// Isolation test. nil outside tests.
 	Locks *lockmanager.Recorder
 }
 
@@ -68,7 +67,7 @@ type Participant struct {
 
 	// Owned by the event loop, and by New before the loop starts.
 	txs   map[proto.TxID]*txn
-	locks map[proto.ResourceID]proto.TxID
+	locks *lockmanager.Manager
 
 	mu       sync.Mutex // guards outcomes, dead, deadAt
 	outcomes map[proto.TxID]proto.Decision
@@ -93,7 +92,7 @@ func New(o Options) (*Participant, error) {
 		o:        o,
 		resend:   o.Config.ResendInterval,
 		txs:      make(map[proto.TxID]*txn),
-		locks:    make(map[proto.ResourceID]proto.TxID),
+		locks:    lockmanager.New(o.Locks),
 		outcomes: make(map[proto.TxID]proto.Decision),
 		quit:     make(chan struct{}),
 		exited:   make(chan struct{}),
@@ -110,9 +109,7 @@ func New(o Options) (*Participant, error) {
 	for tx, t := range p.txs {
 		if t.phase == voted {
 			t.inDoubt = true
-			for _, r := range t.resources {
-				p.locks[r] = tx
-			}
+			p.locks.TryLock(tx, t.resources) // can't conflict: they held these together before the crash
 		}
 	}
 	go p.run()
@@ -260,10 +257,12 @@ func (p *Participant) onPrepare(m proto.Message) {
 	start := time.Now()
 	vote := proto.VoteNo
 	rs, err := p.o.Handler.Resources(m.Tx, m.Ops)
-	if err == nil && p.lock(m.Tx, rs) {
-		vote = p.o.Handler.Prepare(m.Tx, m.Ops)
-		if vote == proto.VoteYes && p.o.Config.Tp > 0 && time.Since(start) > p.o.Config.Tp {
-			vote = proto.VoteNo // too late to vote yes: abort on our own (Tp)
+	if err == nil {
+		if locked, _ := p.locks.TryLock(m.Tx, rs); locked {
+			vote = p.o.Handler.Prepare(m.Tx, m.Ops)
+			if vote == proto.VoteYes && p.o.Config.Tp > 0 && time.Since(start) > p.o.Config.Tp {
+				vote = proto.VoteNo // too late to vote yes: abort on our own (Tp)
+			}
 		}
 	}
 	ps := append([]proto.NodeID(nil), m.Participants...) // our own copy: messages are shared
@@ -279,7 +278,7 @@ func (p *Participant) onPrepare(m proto.Message) {
 	} else {
 		// A no vote decides the transaction here. Abort releases anything
 		// Prepare held (it voted yes but too late, for instance).
-		p.unlock(m.Tx, rs)
+		p.locks.Unlock(m.Tx)
 		p.handlerAbort(m.Tx)
 		t.phase, t.decision, t.done = decided, proto.DecisionAbort, true
 		p.setOutcome(m.Tx, proto.DecisionAbort)
@@ -330,7 +329,7 @@ func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 	}
 	p.append(Record{Kind: RecDone, Tx: tx})
 	t.done = true
-	p.unlock(tx, t.resources)
+	p.locks.Unlock(tx)
 	p.setOutcome(tx, t.decision)
 	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
 }
@@ -341,28 +340,6 @@ func (p *Participant) sendQueries() {
 	for tx, t := range p.txs {
 		if t.inDoubt && t.phase == voted {
 			p.send(proto.Message{Type: proto.MsgQuery, To: p.o.Coordinator, Tx: tx})
-		}
-	}
-}
-
-// lock takes every resource for tx, or none if another transaction holds one
-// (no-wait: the caller votes no).
-func (p *Participant) lock(tx proto.TxID, rs []proto.ResourceID) bool {
-	for _, r := range rs {
-		if holder, ok := p.locks[r]; ok && holder != tx {
-			return false
-		}
-	}
-	for _, r := range rs {
-		p.locks[r] = tx
-	}
-	return true
-}
-
-func (p *Participant) unlock(tx proto.TxID, rs []proto.ResourceID) {
-	for _, r := range rs {
-		if p.locks[r] == tx {
-			delete(p.locks, r)
 		}
 	}
 }
