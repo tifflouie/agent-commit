@@ -4,10 +4,15 @@
 // on a lock and deadlock cannot happen. The cost is more aborts under
 // contention.
 //
-// The participant calls it only from its event loop, so a Manager needs no
-// mutex. Tests that need the lock history (the Isolation test) give it a
-// Recorder; outside tests the Recorder is nil and nothing is recorded, like
-// a nil *crash.Hooks.
+// A Manager belongs to one run of a participant: participant.New makes a
+// fresh one, so a crash drops every lock, as a real crash would, and
+// recovery re-takes the locks of in-doubt transactions from the log. It is
+// used only from the participant's event loop (and from New before the loop
+// starts), so it needs no mutex.
+//
+// Tests that need the lock history across restarts (the Isolation test) give
+// every run of a participant the same Recorder. Outside tests the Recorder
+// is nil and nothing is recorded, like a nil *crash.Hooks.
 //
 // Frozen API for Sprint 2; the bodies come in the lock manager PR.
 // Owner: Tiffany.
@@ -21,17 +26,19 @@ type Op int
 const (
 	OpLock   Op = iota + 1 // Tx took Resource
 	OpUnlock               // Tx released Resource
+	OpReset                // a new Manager started (a participant restart): every earlier lock is gone
 )
 
 // Event is one entry in a Recorder's history.
 type Event struct {
 	Op       Op
-	Tx       proto.TxID
-	Resource proto.ResourceID
+	Tx       proto.TxID       // zero for OpReset
+	Resource proto.ResourceID // empty for OpReset
 }
 
-// Recorder keeps a lock history. A nil *Recorder records nothing. It is safe
-// for concurrent use: the participant writes to it while a test reads it.
+// Recorder keeps a lock history that outlives participant restarts. A nil
+// *Recorder records nothing. It is safe for concurrent use: the participant
+// writes to it while a test reads it.
 type Recorder struct {
 	// TODO(tiffany): the events, behind a mutex.
 }
@@ -46,7 +53,8 @@ type Manager struct {
 	// TODO(tiffany): owner of each resource, resources of each tx, the Recorder.
 }
 
-// New returns a Manager with nothing locked. rec may be nil.
+// New returns a Manager with nothing locked. rec may be nil; if it isn't, New
+// records an OpReset, since a new Manager means every earlier lock is gone.
 func New(rec *Recorder) *Manager {
 	return &Manager{}
 }
