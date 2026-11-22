@@ -97,3 +97,4 @@ All in `proto.Config`: PrepareTimeout, Tp, ResendInterval, TermTimeout. Around 1
 
 - TermTimeout is how long a participant stays in doubt before it also asks its peers. 0 turns cooperative termination off. Otherwise it must be longer than PrepareTimeout, and `participant.New` refuses anything else: by then a live coordinator has decided or timed out, so a peer that hasn't voted can abort without undoing a transaction the coordinator could still commit.
 - The harness fills each zero timeout of a partly set Config from DefaultConfig, except TermTimeout, where 0 means off.
+- `harness.DefaultConfig` leaves TermTimeout at 0, so the Sprint 1 tests that expect an in-doubt participant to wait still hold. Tests of cooperative termination set it to 2 × PrepareTimeout.
