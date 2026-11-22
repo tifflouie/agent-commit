@@ -403,3 +403,19 @@ func TestPrepareWithinTpCommits(t *testing.T) {
 		t.Fatalf("p2 booked %d seats, want 1", got)
 	}
 }
+
+// ---- Sprint 2 API ----
+
+// A Config with only some fields set takes DefaultConfig's value for the
+// rest, so setting one field doesn't silently zero the others.
+func TestPartialConfigGetsDefaults(t *testing.T) {
+	cl, err := Start(t, Options{Config: proto.Config{TermTimeout: 3 * DefaultConfig.PrepareTimeout}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DefaultConfig
+	want.TermTimeout = 3 * DefaultConfig.PrepareTimeout
+	if cl.Cfg != want {
+		t.Fatalf("Cfg = %+v, want %+v", cl.Cfg, want)
+	}
+}
