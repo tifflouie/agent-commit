@@ -229,7 +229,7 @@ func checkLockHistory(t *testing.T, p proto.NodeID, events []lockmanager.Event) 
 		}
 	}
 	if locks == 0 {
-		t.Fatalf("%s took no locks, so there was nothing to check", p)
+		t.Fatalf("%s took no locks, so there was nothing to check (did the cluster start with RecordLocks?)", p)
 	}
 	if len(owner) != 0 {
 		t.Errorf("%s still holds locks after every transaction finished: %v", p, owner)
@@ -318,8 +318,9 @@ func TestIsolation(t *testing.T) {
 		handlers[p] = guards[p]
 	}
 	cl := start(t, Options{
-		Handlers: handlers,
-		Faults:   simnet.Faults{Dup: 0.2, MaxDelay: 5 * time.Millisecond},
+		Handlers:    handlers,
+		Faults:      simnet.Faults{Dup: 0.2, MaxDelay: 5 * time.Millisecond},
+		RecordLocks: true,
 	})
 	rng := rand.New(rand.NewSource(cl.Seed()))
 	plans := randomPlans(rng, 40, cl.Parts, []proto.ResourceID{"seat", "room"})
