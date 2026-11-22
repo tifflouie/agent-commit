@@ -38,9 +38,8 @@ const (
 	MsgAck                         // participant -> coord: decision applied
 	MsgQuery                       // participant -> coord: "what happened to Tx?" (recovery)
 
-	// Cooperative termination (Sprint 2): an in-doubt participant asks the
-	// other participants in Tx once the coordinator has been silent for
-	// Config.TermTimeout.
+	// Cooperative termination (Sprint 2): a participant that has been in
+	// doubt for Config.TermTimeout also asks the other participants in Tx.
 	MsgPeerQuery  // participant -> participant: "what happened to Tx?"
 	MsgPeerAnswer // participant -> participant, carries Decision; only a peer that can answer sends one
 )
@@ -120,5 +119,14 @@ type Config struct {
 	PrepareTimeout time.Duration // coordinator: max wait for all votes
 	Tp             time.Duration // participant: abort alone if no yes vote sent within Tp of Prepare
 	ResendInterval time.Duration // coordinator resends decisions; participant resends queries
-	TermTimeout    time.Duration // participant: once in doubt this long, also ask its peers; 0 turns cooperative termination off
+
+	// TermTimeout is how long a participant stays in doubt before it also
+	// asks its peers. In doubt starts when it votes yes, or when it restarts
+	// with a yes vote and no decision. 0 turns cooperative termination off.
+	// Otherwise it must be longer than PrepareTimeout (participant.New
+	// refuses anything else): by then a live coordinator has either decided
+	// or timed out, so a peer that hasn't voted yet can abort without undoing
+	// a transaction the coordinator could still commit. A shorter wait would
+	// still be safe, but it causes needless aborts under message delays.
+	TermTimeout time.Duration
 }
