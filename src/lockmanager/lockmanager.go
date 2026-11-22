@@ -18,7 +18,11 @@
 // Owner: Tiffany.
 package lockmanager
 
-import "p3/proto"
+import (
+	"sync"
+
+	"p3/proto"
+)
 
 // Op says what an Event recorded.
 type Op int
@@ -40,12 +44,29 @@ type Event struct {
 // *Recorder records nothing. It is safe for concurrent use: the participant
 // writes to it while a test reads it.
 type Recorder struct {
-	// TODO(tiffany): the events, behind a mutex.
+	mu     sync.Mutex
+	events []Event
+}
+
+// add appends e to the history. Every method works on a nil *Recorder, so the
+// Manager calls add without checking whether anyone is recording.
+func (r *Recorder) add(e Event) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.events = append(r.events, e)
+	r.mu.Unlock()
 }
 
 // Events returns a copy of the history, in the order it happened.
 func (r *Recorder) Events() []Event {
-	panic("TODO(tiffany)")
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Event(nil), r.events...)
 }
 
 // Manager holds which transaction owns each resource.
