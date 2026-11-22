@@ -30,3 +30,14 @@ func TestNilRecorderRecordsNothing(t *testing.T) {
 		t.Fatalf("nil Recorder returned %v", got)
 	}
 }
+
+func TestNewRecordsReset(t *testing.T) {
+	rec := &Recorder{}
+	New(rec)
+	New(rec) // a restart: the same Recorder, a new Manager
+	New(nil) // no Recorder: records nothing, doesn't panic
+	want := []Event{{Op: OpReset}, {Op: OpReset}}
+	if got := rec.Events(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("history\n got %v\nwant %v", got, want)
+	}
+}
