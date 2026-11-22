@@ -600,3 +600,32 @@ func TestLatePrepareAfterAbortAndRestartIsRefused(t *testing.T) {
 	r.prepare(2, "seat")
 	r.expectVote(2, proto.VoteYes) // the seat was never held for tx 1
 }
+
+// The participant list from Prepare goes into the PREPARED record, so a
+// participant that restarts in doubt still knows whom to ask (cooperative
+// termination).
+func TestPreparedRecordKeepsParticipants(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	ps := []proto.NodeID{"p1", "p2", "p3"}
+	r.coord.Send(proto.Message{Type: proto.MsgPrepare, To: "p1", Tx: 1,
+		Ops: [][]byte{[]byte("seat")}, Participants: ps})
+	r.expectVote(1, proto.VoteYes)
+
+	var got []proto.NodeID
+	err := r.log.Replay(func(b []byte) error {
+		var rec Record
+		if err := json.Unmarshal(b, &rec); err != nil {
+			return err
+		}
+		if rec.Kind == RecPrepared && rec.Tx == 1 {
+			got = rec.Participants
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, ps) {
+		t.Fatalf("PREPARED record has Participants %v, want %v", got, ps)
+	}
+}
