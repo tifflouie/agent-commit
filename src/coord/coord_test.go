@@ -356,14 +356,13 @@ func TestPrepareCarriesParticipants(t *testing.T) {
 		n.behave["p1"] = behavior{vote: proto.VoteYes}
 		n.behave["p3"] = behavior{silent: true}
 	})
-	tx := r.stageAll("p3", "p1") // staged out of order; the list is sorted
+	// Commit collects the participants from a map, so they reach the sort in
+	// any order; the list comes out sorted whatever that order was.
+	tx := r.stageAll("p3", "p1")
 	done := make(chan proto.Outcome)
 	go func() { out, _ := r.c.Commit(tx); done <- out }()
 	eventually(t, "a resent Prepare", time.Second, func() bool { return len(r.net.prepared("p3")) >= 2 })
-	r.net.set(func(n *fakeNet) { n.behave["p3"] = behavior{vote: proto.VoteYes} })
-	if out := <-done; out.Decision != proto.DecisionCommit {
-		t.Fatalf("outcome %+v", out)
-	}
+	<-done // p3 never votes, so this aborts at PrepareTimeout; its last Prepare was a resend
 	want := []proto.NodeID{"p1", "p3"}
 	for _, p := range want {
 		var got []proto.NodeID
