@@ -81,7 +81,7 @@ func withAndWithoutWAL(t *testing.T, f func(t *testing.T, o Options)) {
 		t.Run(fmt.Sprintf("wal=%v", onDisk), func(t *testing.T) {
 			o := Options{Capacity: capacity}
 			if onDisk {
-				o.Dir, o.Config = t.TempDir(), diskConfig()
+				o.Dir = t.TempDir()
 			}
 			f(t, o)
 		})

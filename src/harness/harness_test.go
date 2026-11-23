@@ -31,6 +31,9 @@ const wait = 2 * time.Second
 // and then one takes well over 100ms, and a vote that late turns a commit
 // into a "prepare timeout" abort. PrepareTimeout is raised clear of that. The
 // other timeouts don't wait on the disk, so they stay as they are.
+//
+// start applies it to any cluster with Dir set and no Config of its own, so
+// a test only needs it by name to change another timeout on top.
 func diskConfig() proto.Config {
 	cfg := DefaultConfig
 	cfg.PrepareTimeout = 10 * cfg.PrepareTimeout
@@ -39,6 +42,9 @@ func diskConfig() proto.Config {
 
 func start(t *testing.T, o Options) *Cluster {
 	t.Helper()
+	if o.Dir != "" && o.Config == (proto.Config{}) {
+		o.Config = diskConfig() // every vote on a wal waits for an fsync
+	}
 	var (
 		c   *Cluster
 		err error
@@ -140,7 +146,7 @@ func TestCoordCrashAfterDecisionLog(t *testing.T) {
 		t.Run(fmt.Sprintf("wal=%v", onDisk), func(t *testing.T) {
 			o := Options{Capacity: capacity}
 			if onDisk {
-				o.Dir, o.Config = t.TempDir(), diskConfig()
+				o.Dir = t.TempDir()
 			}
 			cl := start(t, o)
 			cl.Hooks(CoordID).Arm(crash.CoordAfterDecisionLog)
@@ -191,7 +197,7 @@ func TestPartCrashAfterVoteLog(t *testing.T) {
 // The double-booking case from TA feedback: p1 applies the commit and crashes
 // before logging DONE. Recovery must not book it again.
 func TestNoDoubleBookAfterCommitApply(t *testing.T) {
-	cl := start(t, Options{Capacity: capacity, Dir: t.TempDir(), Config: diskConfig()})
+	cl := start(t, Options{Capacity: capacity, Dir: t.TempDir()})
 	cl.Hooks("p1").Arm(crash.PartAfterCommitApply)
 	tx, out, err := book(t, cl, onEach(cl.Parts, "seat"))
 	if err != nil || out.Decision != proto.DecisionCommit {
@@ -297,7 +303,7 @@ func TestInDoubtParticipantWaitsForDecision(t *testing.T) {
 // crashes. The restarted coordinator still can't reach anyone until Heal, and
 // after Heal everyone commits.
 func TestCoordPartitionedThenRestarted(t *testing.T) {
-	cl := start(t, Options{Capacity: capacity, Dir: t.TempDir(), Config: diskConfig()})
+	cl := start(t, Options{Capacity: capacity, Dir: t.TempDir()})
 	cl.Hooks(CoordID).Arm(crash.CoordAfterDecisionLog)
 	tx, _, err := book(t, cl, onEach(cl.Parts, "seat"))
 	if !errors.Is(err, coord.ErrStopped) {
