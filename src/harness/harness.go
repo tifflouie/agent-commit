@@ -40,7 +40,8 @@ import (
 // CoordID is the coordinator's NodeID.
 const CoordID proto.NodeID = "coord"
 
-// DefaultConfig is the test timing from design.md.
+// DefaultConfig is the test timing from design.md. TermTimeout is zero, so
+// cooperative termination is off unless a test turns it on.
 var DefaultConfig = proto.Config{
 	PrepareTimeout: 100 * time.Millisecond,
 	Tp:             100 * time.Millisecond,

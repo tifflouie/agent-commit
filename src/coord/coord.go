@@ -471,8 +471,14 @@ func (c *Coordinator) resend() {
 	}
 }
 
+// sendPrepare carries the transaction's whole participant list, so a
+// participant left in doubt knows which peers to ask (cooperative
+// termination). Every Prepare shares t.parts; receivers must not mutate it.
 func (c *Coordinator) sendPrepare(t *txn, p proto.NodeID) {
-	c.o.Transport.Send(proto.Message{Type: proto.MsgPrepare, From: c.o.ID, To: p, Tx: t.id, Ops: t.ops[p]})
+	c.o.Transport.Send(proto.Message{
+		Type: proto.MsgPrepare, From: c.o.ID, To: p, Tx: t.id,
+		Ops: t.ops[p], Participants: t.parts,
+	})
 }
 
 func (c *Coordinator) sendDecision(t *txn, p proto.NodeID) {
