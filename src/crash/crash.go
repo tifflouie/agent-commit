@@ -33,6 +33,10 @@ const (
 	PartBeforeVoteLog    Point = "part/before-vote-log"
 	PartAfterVoteLog     Point = "part/after-vote-log"     // Sprint 1 Durability test
 	PartAfterCommitApply Point = "part/after-commit-apply" // Sprint 1 double-booking test
+
+	// Cooperative termination (Sprint 2): a participant that never voted
+	// has logged its own abort for a peer's query but not yet answered.
+	PartAfterPeerAbortLog Point = "part/after-peer-abort-log"
 )
 
 // Crashed is the panic value Hit uses.

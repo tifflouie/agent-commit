@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"p3/crash"
+	"p3/lockmanager"
 	"p3/proto"
 )
 
@@ -36,6 +37,9 @@ type Options struct {
 	Handler     proto.Handler
 	Config      proto.Config
 	Hooks       *crash.Hooks // nil outside tests
+	// Locks records every lock and unlock, across restarts, for the
+	// Isolation test. nil outside tests.
+	Locks *lockmanager.Recorder
 }
 
 type phase int
@@ -47,13 +51,14 @@ const (
 
 // txn is what the participant knows about one transaction.
 type txn struct {
-	phase     phase
-	vote      proto.Vote
-	resources []proto.ResourceID
-	decision  proto.Decision
-	logged    bool // DECISION record written
-	done      bool // decision applied through the Handler
-	inDoubt   bool // voted yes before a restart; resolved with MsgQuery
+	phase        phase
+	vote         proto.Vote
+	resources    []proto.ResourceID
+	participants []proto.NodeID // everyone in the transaction, from Prepare
+	decision     proto.Decision
+	logged       bool // DECISION record written
+	done         bool // decision applied through the Handler
+	inDoubt      bool // voted yes before a restart; resolved with MsgQuery
 }
 
 type Participant struct {
@@ -62,7 +67,7 @@ type Participant struct {
 
 	// Owned by the event loop, and by New before the loop starts.
 	txs   map[proto.TxID]*txn
-	locks map[proto.ResourceID]proto.TxID
+	locks *lockmanager.Manager
 
 	mu       sync.Mutex // guards outcomes, dead, deadAt
 	outcomes map[proto.TxID]proto.Decision
@@ -78,11 +83,16 @@ type Participant struct {
 // locks from the logged resource IDs, and only then starts accepting
 // messages. In-doubt transactions are resolved by sending MsgQuery.
 func New(o Options) (*Participant, error) {
+	if c := o.Config; c.TermTimeout != 0 && c.TermTimeout <= c.PrepareTimeout {
+		o.Transport.Close()
+		return nil, fmt.Errorf("participant %s: TermTimeout %v must be 0 or longer than PrepareTimeout %v",
+			o.ID, c.TermTimeout, c.PrepareTimeout)
+	}
 	p := &Participant{
 		o:        o,
 		resend:   o.Config.ResendInterval,
 		txs:      make(map[proto.TxID]*txn),
-		locks:    make(map[proto.ResourceID]proto.TxID),
+		locks:    lockmanager.New(o.Locks),
 		outcomes: make(map[proto.TxID]proto.Decision),
 		quit:     make(chan struct{}),
 		exited:   make(chan struct{}),
@@ -95,12 +105,17 @@ func New(o Options) (*Participant, error) {
 		return nil, fmt.Errorf("participant %s: replay: %w", o.ID, err)
 	}
 	// Re-take the locks of every transaction still waiting for its decision
-	// before handling any message (TA 1).
+	// before handling any message (TA 1). This can't conflict: a resource
+	// changes hands only after its holder's DECISION is logged, so no two
+	// transactions replay as voted on one resource. If they do, the log isn't
+	// one we wrote, so refuse to start rather than run a prepared transaction
+	// without its locks.
 	for tx, t := range p.txs {
 		if t.phase == voted {
 			t.inDoubt = true
-			for _, r := range t.resources {
-				p.locks[r] = tx
+			if ok, holder := p.locks.TryLock(tx, t.resources); !ok {
+				o.Transport.Close()
+				return nil, fmt.Errorf("participant %s: replay: tx %d is prepared on a resource tx %d also holds", o.ID, tx, holder)
 			}
 		}
 	}
@@ -144,11 +159,12 @@ const (
 
 // Record is one participant log entry, JSON-encoded, one per Append.
 type Record struct {
-	Kind      RecordKind         `json:"k"`
-	Tx        proto.TxID         `json:"tx"`
-	Resources []proto.ResourceID `json:"rs,omitempty"` // PREPARED
-	Vote      proto.Vote         `json:"v,omitempty"`  // PREPARED
-	Decision  proto.Decision     `json:"d,omitempty"`  // DECISION
+	Kind         RecordKind         `json:"k"`
+	Tx           proto.TxID         `json:"tx"`
+	Resources    []proto.ResourceID `json:"rs,omitempty"` // PREPARED
+	Participants []proto.NodeID     `json:"ps,omitempty"` // PREPARED: everyone in Tx, so recovery knows whom to ask
+	Vote         proto.Vote         `json:"v,omitempty"`  // PREPARED
+	Decision     proto.Decision     `json:"d,omitempty"`  // DECISION
 }
 
 // replay rebuilds one transaction's state from a log record.
@@ -164,7 +180,7 @@ func (p *Participant) replay(b []byte) error {
 	}
 	switch rec.Kind {
 	case RecPrepared:
-		t.vote, t.resources = rec.Vote, rec.Resources
+		t.vote, t.resources, t.participants = rec.Vote, rec.Resources, rec.Participants
 		if rec.Vote == proto.VoteYes {
 			t.phase = voted
 		} else {
@@ -248,17 +264,20 @@ func (p *Participant) onPrepare(m proto.Message) {
 	start := time.Now()
 	vote := proto.VoteNo
 	rs, err := p.o.Handler.Resources(m.Tx, m.Ops)
-	if err == nil && p.lock(m.Tx, rs) {
-		vote = p.o.Handler.Prepare(m.Tx, m.Ops)
-		if vote == proto.VoteYes && p.o.Config.Tp > 0 && time.Since(start) > p.o.Config.Tp {
-			vote = proto.VoteNo // too late to vote yes: abort on our own (Tp)
+	if err == nil {
+		if locked, _ := p.locks.TryLock(m.Tx, rs); locked {
+			vote = p.o.Handler.Prepare(m.Tx, m.Ops)
+			if vote == proto.VoteYes && p.o.Config.Tp > 0 && time.Since(start) > p.o.Config.Tp {
+				vote = proto.VoteNo // too late to vote yes: abort on our own (Tp)
+			}
 		}
 	}
-	t := &txn{vote: vote, resources: rs}
+	ps := append([]proto.NodeID(nil), m.Participants...) // our own copy: messages are shared
+	t := &txn{vote: vote, resources: rs, participants: ps}
 	p.txs[m.Tx] = t
 
 	p.o.Hooks.Hit(crash.PartBeforeVoteLog)
-	p.append(Record{Kind: RecPrepared, Tx: m.Tx, Resources: rs, Vote: vote})
+	p.append(Record{Kind: RecPrepared, Tx: m.Tx, Resources: rs, Participants: ps, Vote: vote})
 	p.o.Hooks.Hit(crash.PartAfterVoteLog)
 
 	if vote == proto.VoteYes {
@@ -266,7 +285,7 @@ func (p *Participant) onPrepare(m proto.Message) {
 	} else {
 		// A no vote decides the transaction here. Abort releases anything
 		// Prepare held (it voted yes but too late, for instance).
-		p.unlock(m.Tx, rs)
+		p.locks.Unlock(m.Tx)
 		p.handlerAbort(m.Tx)
 		t.phase, t.decision, t.done = decided, proto.DecisionAbort, true
 		p.setOutcome(m.Tx, proto.DecisionAbort)
@@ -317,7 +336,7 @@ func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 	}
 	p.append(Record{Kind: RecDone, Tx: tx})
 	t.done = true
-	p.unlock(tx, t.resources)
+	p.locks.Unlock(tx)
 	p.setOutcome(tx, t.decision)
 	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
 }
@@ -328,28 +347,6 @@ func (p *Participant) sendQueries() {
 	for tx, t := range p.txs {
 		if t.inDoubt && t.phase == voted {
 			p.send(proto.Message{Type: proto.MsgQuery, To: p.o.Coordinator, Tx: tx})
-		}
-	}
-}
-
-// lock takes every resource for tx, or none if another transaction holds one
-// (no-wait: the caller votes no).
-func (p *Participant) lock(tx proto.TxID, rs []proto.ResourceID) bool {
-	for _, r := range rs {
-		if holder, ok := p.locks[r]; ok && holder != tx {
-			return false
-		}
-	}
-	for _, r := range rs {
-		p.locks[r] = tx
-	}
-	return true
-}
-
-func (p *Participant) unlock(tx proto.TxID, rs []proto.ResourceID) {
-	for _, r := range rs {
-		if p.locks[r] == tx {
-			delete(p.locks, r)
 		}
 	}
 }

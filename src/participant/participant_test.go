@@ -556,6 +556,34 @@ func TestCorruptLogFailsNew(t *testing.T) {
 	}
 }
 
+// Two transactions in doubt can't share a resource, so a log that says they
+// do makes New fail, rather than start one of them without its locks.
+func TestRecoveryLockConflictFailsNew(t *testing.T) {
+	log := memlog.New()
+	for _, tx := range []proto.TxID{1, 2} {
+		b, err := json.Marshal(Record{Kind: RecPrepared, Tx: tx, Resources: []proto.ResourceID{"seat"}, Vote: proto.VoteYes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		log.Append(b)
+	}
+	net := simnet.NewTest(t, simnet.Faults{})
+	ep := net.Endpoint("p1")
+	_, err := New(Options{ID: "p1", Coordinator: "coord", Transport: ep,
+		Log: log, Handler: mockbook.New(map[proto.ResourceID]int{"seat": 2}), Config: testConfig})
+	if err == nil {
+		t.Fatal("New with two in-doubt transactions on one seat: want an error")
+	}
+	select {
+	case _, open := <-ep.Recv():
+		if open {
+			t.Fatal("unexpected message on the failed node's endpoint")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("New failed but left the endpoint open")
+	}
+}
+
 // forgetfulHandler is a booking service that, like many real ones, keeps no
 // record of aborting a transaction it never prepared.
 type forgetfulHandler struct {
@@ -599,4 +627,60 @@ func TestLatePrepareAfterAbortAndRestartIsRefused(t *testing.T) {
 	r.expectVote(1, proto.VoteNo)
 	r.prepare(2, "seat")
 	r.expectVote(2, proto.VoteYes) // the seat was never held for tx 1
+}
+
+// The participant list from Prepare goes into the PREPARED record, so a
+// participant that restarts in doubt still knows whom to ask (cooperative
+// termination).
+func TestPreparedRecordKeepsParticipants(t *testing.T) {
+	r := newRig(t, map[proto.ResourceID]int{"seat": 1})
+	ps := []proto.NodeID{"p1", "p2", "p3"}
+	r.coord.Send(proto.Message{Type: proto.MsgPrepare, To: "p1", Tx: 1,
+		Ops: [][]byte{[]byte("seat")}, Participants: ps})
+	r.expectVote(1, proto.VoteYes)
+
+	var got []proto.NodeID
+	err := r.log.Replay(func(b []byte) error {
+		var rec Record
+		if err := json.Unmarshal(b, &rec); err != nil {
+			return err
+		}
+		if rec.Kind == RecPrepared && rec.Tx == 1 {
+			got = rec.Participants
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, ps) {
+		t.Fatalf("PREPARED record has Participants %v, want %v", got, ps)
+	}
+}
+
+// A TermTimeout no longer than PrepareTimeout would let a peer that hasn't
+// voted yet abort a transaction the live coordinator could still commit, so
+// New refuses it and takes the node off the network. 0 (off) is fine.
+func TestTermTimeoutMustExceedPrepareTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		term time.Duration
+		ok   bool
+	}{
+		{0, true},
+		{testConfig.PrepareTimeout / 2, false},
+		{testConfig.PrepareTimeout, false},
+		{3 * testConfig.PrepareTimeout, true},
+	} {
+		cfg := testConfig
+		cfg.TermTimeout = tc.term
+		net := simnet.NewTest(t, simnet.Faults{})
+		p, err := New(Options{ID: "p1", Coordinator: "coord", Transport: net.Endpoint("p1"),
+			Log: memlog.New(), Handler: mockbook.New(nil), Config: cfg})
+		if (err == nil) != tc.ok {
+			t.Fatalf("TermTimeout %v: err = %v, want ok = %v", tc.term, err, tc.ok)
+		}
+		if p != nil {
+			p.Stop()
+		}
+	}
 }

@@ -28,6 +28,7 @@ import (
 
 	"p3/coord"
 	"p3/crash"
+	"p3/lockmanager"
 	"p3/memlog"
 	"p3/mockbook"
 	"p3/participant"
@@ -57,11 +58,14 @@ type Options struct {
 	// from Capacity.
 	Handlers map[proto.NodeID]proto.Handler
 	Capacity map[proto.ResourceID]int
-	Config   proto.Config // zero means DefaultConfig
+	Config   proto.Config // zero means DefaultConfig; see Start for a partly filled one
 	Faults   simnet.Faults
 	// Dir, if set, puts each node's wal file there. Otherwise logs are
 	// in-memory.
 	Dir string
+	// RecordLocks keeps every participant's lock history, across restarts,
+	// for LockHistory. Off by default, so benchmarks don't pay for it.
+	RecordLocks bool
 }
 
 type node struct {
@@ -70,6 +74,7 @@ type node struct {
 	log     proto.Log
 	hooks   *crash.Hooks
 	handler proto.Handler
+	locks   *lockmanager.Recorder // participants with RecordLocks only; survives restarts
 
 	coord *coord.Coordinator
 	part  *participant.Participant
@@ -92,6 +97,18 @@ type Cluster struct {
 func Start(t testing.TB, o Options) (*Cluster, error) {
 	if o.Config == (proto.Config{}) {
 		o.Config = DefaultConfig
+	}
+	// A partly filled Config takes DefaultConfig's value for each zero
+	// timeout, so a test can set only the field it cares about. TermTimeout
+	// is the exception: 0 there means cooperative termination is off.
+	if o.Config.PrepareTimeout == 0 {
+		o.Config.PrepareTimeout = DefaultConfig.PrepareTimeout
+	}
+	if o.Config.Tp == 0 {
+		o.Config.Tp = DefaultConfig.Tp
+	}
+	if o.Config.ResendInterval == 0 {
+		o.Config.ResendInterval = DefaultConfig.ResendInterval
 	}
 	ps := o.Participants
 	if len(ps) == 0 {
@@ -148,6 +165,9 @@ func Start(t testing.TB, o Options) (*Cluster, error) {
 			n.handler = o.Handlers[id]
 			if n.handler == nil {
 				n.handler = mockbook.New(o.Capacity)
+			}
+			if o.RecordLocks {
+				n.locks = &lockmanager.Recorder{}
 			}
 		}
 		c.nodes[id] = n
@@ -212,6 +232,11 @@ func (c *Cluster) Book(id proto.NodeID) *mockbook.Service {
 
 // Hooks returns node id's crash hooks, which survive restarts.
 func (c *Cluster) Hooks(id proto.NodeID) *crash.Hooks { return c.node(id).hooks }
+
+// LockHistory returns every lock and unlock participant id's lock manager
+// made, across restarts. Each restart starts with an OpReset: the locks held
+// before it are gone. It is nil unless the cluster started with RecordLocks.
+func (c *Cluster) LockHistory(id proto.NodeID) []lockmanager.Event { return c.node(id).locks.Events() }
 
 // Log returns node id's log while it is up (nil for a killed wal node).
 func (c *Cluster) Log(id proto.NodeID) proto.Log {
@@ -325,7 +350,7 @@ func (c *Cluster) Restart(id proto.NodeID) error {
 
 	p, err := participant.New(participant.Options{
 		ID: id, Coordinator: CoordID, Transport: tr,
-		Log: n.log, Handler: n.handler, Config: c.Cfg, Hooks: n.hooks,
+		Log: n.log, Handler: n.handler, Config: c.Cfg, Hooks: n.hooks, Locks: n.locks,
 	})
 	if err != nil {
 		return fmt.Errorf("harness: restart %s: %w", id, err)
