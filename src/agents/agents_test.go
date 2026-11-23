@@ -172,3 +172,28 @@ func TestUnknownRequest(t *testing.T) {
 		}
 	}
 }
+
+// The demo's agents build, understand their requests, and the sold-out hotel
+// always votes no.
+func TestScriptedAgents(t *testing.T) {
+	for _, c := range []struct {
+		a    *Agent
+		reqs []string
+	}{
+		{Flight(1), []string{FlightPITSFO}},
+		{Hotel(1), []string{HotelSF, HotelSoldOut}},
+		{Calendar(1), []string{MeetingDec4}},
+	} {
+		for _, r := range c.reqs {
+			if _, err := c.a.Resources(1, ops(r)); err != nil {
+				t.Errorf("%s: %v", c.a.Name(), err)
+			}
+		}
+	}
+	h := Hotel(1)
+	for tx := proto.TxID(1); tx <= 5; tx++ {
+		if v := h.Prepare(tx, ops(HotelSoldOut)); v != proto.VoteNo {
+			t.Fatalf("tx %d: the sold-out hotel voted %v", tx, v)
+		}
+	}
+}
