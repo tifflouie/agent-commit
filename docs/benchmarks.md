@@ -13,7 +13,7 @@ go test -run '^$' -bench Recovery -benchtime 10x -count 3 ./bench/
 go test -run '^$' -bench Blocking -benchtime 10x -count 3 ./bench/
 ```
 
-The three runs take about 9 minutes. Each number below is the median over the
+The three runs take about 11 minutes. Each number below is the median over the
 runs (5 for metrics 1–5, 3 for recovery and blocking). Where the runs spread
 out, the range is in brackets. To check that every benchmark still runs, without measuring
 anything:
@@ -80,6 +80,29 @@ transactions wait. The participant uses no-wait.
 **Even at low contention, conflicts grow with clients.** With k clients, a new
 transaction finds one of the other k − 1 holding its resource about (k − 1)/1024 of
 the time. At 64 clients that predicts 6.2%, and we measured 5.7%.
+
+### Rerun after the lock manager (Sprint 2)
+
+Sprint 2 moved locking out of the participant into `lockmanager`, still
+no-wait, with lock recording off. The same command, 5 runs, on main plus
+cooperative termination (off here, since `TermTimeout` is 0):
+
+| Clients | Low: commits/s | Low: abort % | High: commits/s | High: abort % |
+|---|---|---|---|---|
+| 1 | 40,000 [30,700–40,200] | 0 | 34,200 [23,300–39,400] | 0 |
+| 4 | 43,000 | 0.2 | 11,600 | 72.5 |
+| 16 | 41,800 [28,800–43,900] | 1.3 | 2,510 | 93.7 |
+| 64 | 32,500 [20,800–41,300] | 5.7 | 547 [312–683] | 98.5 |
+
+- **Abort rates match Sprint 1** to within a point at every setting (the
+  largest gap is 72.5% against 71.7%). The abort rate depends only on who
+  holds which lock when, so this is the check that the move kept the no-wait
+  rule unchanged.
+- **Throughput is not measurably different, but this run can't show it
+  cleanly.** The best runs match Sprint 1 (40–44k commits/s at low
+  contention). The medians are lower and the spread is much wider because the
+  machine was busy with other work during the run (load average 6–10). The
+  Sprint 1 table stays the reference until a rerun on a quiet machine.
 
 ## 4. Logging cost
 
@@ -162,21 +185,30 @@ turns cooperative termination off.
 
 | Coordinator down for | Blocked, termination off | Blocked, termination on |
 |---|---|---|
-| 500 ms | 503 ms | 210 ms [208–210] |
-| 1 s | 1,004 ms | 210 ms [204–212] |
-| 2 s | 2,004 ms | 210 ms [208–214] |
+| 500 ms | 504 ms | 212 ms [207–216] |
+| 1 s | 1,003 ms | 212 ms [211–217] |
+| 2 s | 2,004 ms | 211 ms [211–215] |
 
 - **Off.** p2 and p3 are blocked for as long as the coordinator is down, plus
   about 4ms for the restarted coordinator to resend the decision and for them
   to apply it. This is the blocking problem of two-phase commit.
 - **On.** Blocking no longer depends on the downtime. p2 and p3 wait
   `TermTimeout`, ask p1 on their next resend tick (every 20ms, so 10ms later
-  on average), and p1 answers commit. That is the 210ms.
+  on average), and p1 answers commit. That is the 212ms.
 - **The knob.** `TermTimeout` sets the blocking time. It has to stay above
   `PrepareTimeout`, or a participant could ask its peers while a live
   coordinator is still collecting votes (see `docs/design.md`).
-- **What it can't fix.** A peer has to know the outcome. If the coordinator
-  crashes before sending its decision to anyone, every participant is in
-  doubt and they all block until it restarts, with or without cooperative
-  termination. `TestTerminationEveryoneInDoubt` in `src/harness` checks that
-  nobody guesses in that case.
+
+**What it can't fix.** A peer has to know the outcome. `BlockingNobodyKnows`
+is the same run with the crash moved to `coord/after-decision-log`: the
+coordinator logs commit and crashes before sending it to anyone, so every
+participant is in doubt.
+
+| Coordinator down for | Blocked, termination off | Blocked, termination on |
+|---|---|---|
+| 500 ms | 503 ms | 504 ms |
+| 1 s | 1,004 ms | 1,003 ms |
+
+With nobody to ask, cooperative termination makes no difference: they all
+block until the coordinator restarts. `TestTerminationEveryoneInDoubt` in
+`src/harness` checks that nobody guesses in that case.

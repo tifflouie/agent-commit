@@ -2,7 +2,7 @@
 // proposal, on a full cluster (coordinator, participants, mockbook) over
 // simnet. Owner: Su.
 //
-// The numbers in docs/benchmarks.md come from these three runs (about 9
+// The numbers in docs/benchmarks.md come from these three runs (about 11
 // minutes on an M3 Pro), summarized as the median of the runs:
 //
 //	go test -run '^$' -bench 'CommitLatency|Throughput|Logging|Retry' -benchtime 2s -count 5 ./bench/
