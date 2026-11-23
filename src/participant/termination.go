@@ -68,6 +68,11 @@ func (p *Participant) onPeerQuery(m proto.Message) {
 		p.txs[m.Tx] = t
 		p.append(Record{Kind: RecDecision, Tx: m.Tx, Decision: proto.DecisionAbort})
 		t.phase, t.decision, t.logged = decided, proto.DecisionAbort, true
+		// A crash here leaves a logged abort that recovery finishes with
+		// apply, which acks the coordinator although it never sent this
+		// decision. That is harmless: the coordinator ignores an ack unless
+		// it logged a decision for the transaction, and the only one it can
+		// log now is abort, which this node did apply.
 		p.o.Hooks.Hit(crash.PartAfterPeerAbortLog)
 		p.finish(m.Tx, t)
 	case t.phase != decided:

@@ -221,9 +221,16 @@ func TestRestartedInDoubtStillAsksPeers(t *testing.T) {
 	r.prepare(1, "seat")
 	r.waitDead(crash.PartAfterVoteLog)
 
+	back := time.Now()
 	r.restart()
 	r.expect(proto.MsgQuery, 1)
 	r.expectAt(r.p2, proto.MsgPeerQuery, 1)
+	// The wait starts over at the restart. Asking sooner could reach a peer
+	// whose Prepare is still in flight, the case New's TermTimeout rule is
+	// there to prevent.
+	if waited := time.Since(back); waited < termConfig.TermTimeout {
+		t.Fatalf("asked its peers %v after restarting, want at least TermTimeout (%v)", waited, termConfig.TermTimeout)
+	}
 	r.expectAt(r.p3, proto.MsgPeerQuery, 1)
 	r.answer(r.p3, 1, proto.DecisionCommit)
 	r.waitOutcome(1, proto.DecisionCommit)
