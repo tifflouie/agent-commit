@@ -94,3 +94,81 @@ func TestPicksVary(t *testing.T) {
 		t.Error("two agents in the same run picked in lockstep for 50 transactions")
 	}
 }
+
+// Resources is exactly what Prepare holds, so the participant locks the
+// options that get booked and nothing else.
+func TestResourcesAreWhatPrepareHolds(t *testing.T) {
+	a := newAgent(t, "flight", 7, three)
+	for tx := proto.TxID(1); tx <= 30; tx++ {
+		rs, err := a.Resources(tx, ops("any", "any"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := map[proto.ResourceID]int{"a": a.Held("a"), "b": a.Held("b"), "c": a.Held("c")}
+		if v := a.Prepare(tx, ops("any", "any")); v != proto.VoteYes {
+			t.Fatalf("tx %d: Prepare voted %v", tx, v)
+		}
+		var held []proto.ResourceID
+		for _, r := range []proto.ResourceID{"a", "b", "c"} {
+			if a.Held(r) > before[r] {
+				held = append(held, r)
+			}
+		}
+		if !reflect.DeepEqual(rs, held) {
+			t.Fatalf("tx %d: Resources = %v, but Prepare held %v", tx, rs, held)
+		}
+	}
+}
+
+// Commit books the picked option; Abort releases it.
+func TestCommitAndAbortThePick(t *testing.T) {
+	a := newAgent(t, "hotel", 3, three)
+	p1 := choose(t, a, 1, "any")[0]
+	a.Prepare(1, ops("any"))
+	a.Commit(1)
+	if a.Bookings(p1) != 1 || a.Held(p1) != 0 {
+		t.Fatalf("after Commit: %q booked %d, held %d; want 1, 0", p1, a.Bookings(p1), a.Held(p1))
+	}
+	p2 := choose(t, a, 2, "any")[0]
+	booked := a.Bookings(p2)
+	a.Prepare(2, ops("any"))
+	a.Abort(2)
+	if a.Bookings(p2) != booked || a.Held(p2) != 0 {
+		t.Fatalf("after Abort: %q booked %d, held %d; want %d, 0", p2, a.Bookings(p2), a.Held(p2), booked)
+	}
+}
+
+// A sold-out pick votes no and holds nothing; the agent doesn't quietly
+// switch to another option.
+func TestSoldOutPickVotesNo(t *testing.T) {
+	a := newAgent(t, "hotel", 1, Catalog{
+		Stock:    map[proto.ResourceID]int{"full": 0, "free": 5},
+		Requests: map[string][]proto.ResourceID{"full only": {"full"}, "free only": {"free"}},
+	})
+	if rs, err := a.Resources(1, ops("full only")); err != nil || !reflect.DeepEqual(rs, []proto.ResourceID{"full"}) {
+		t.Fatalf("Resources = %v, %v; want [full]", rs, err)
+	}
+	if v := a.Prepare(1, ops("free only", "full only")); v != proto.VoteNo {
+		t.Fatalf("Prepare with a sold-out pick voted %v, want no", v)
+	}
+	if a.Held("free") != 0 {
+		t.Fatal("a no vote left a hold on the free option")
+	}
+}
+
+// A request the agent doesn't know is an error in Resources and a no vote in
+// Prepare.
+func TestUnknownRequest(t *testing.T) {
+	a := newAgent(t, "calendar", 1, three)
+	if _, err := a.Resources(1, ops("any", "teleport")); err == nil {
+		t.Fatal("Resources accepted an unknown request")
+	}
+	if v := a.Prepare(1, ops("any", "teleport")); v != proto.VoteNo {
+		t.Fatalf("Prepare voted %v for an unknown request, want no", v)
+	}
+	for _, r := range []proto.ResourceID{"a", "b", "c"} {
+		if a.Held(r) != 0 {
+			t.Fatalf("%q held after a no vote", r)
+		}
+	}
+}
