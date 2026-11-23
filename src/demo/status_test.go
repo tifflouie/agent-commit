@@ -310,3 +310,12 @@ func TestHTTP(t *testing.T) {
 		t.Fatalf("state = %+v; want no trips and the coordinator first of 4 nodes", st)
 	}
 }
+
+// The page itself is served at /.
+func TestPageServed(t *testing.T) {
+	r := newRig(t)
+	code, body := r.do(http.MethodGet, "/")
+	if code != http.StatusOK || !strings.Contains(body, "two-phase commit") {
+		t.Fatalf("GET / = %d", code)
+	}
+}
