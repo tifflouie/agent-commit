@@ -18,6 +18,7 @@
 package status
 
 import (
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -303,9 +304,17 @@ func decided(d proto.Decision) string {
 
 // ---- HTTP ----
 
+//go:embed page.html
+var page embed.FS
+
 // Handler serves the page and its API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := page.ReadFile("page.html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(b)
+	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.State())
 	})
