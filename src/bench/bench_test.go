@@ -343,15 +343,14 @@ func BenchmarkRecovery(b *testing.B) {
 	}
 }
 
-// blockCfg is the timing for metric 7. The timeouts are the test-sized ones
-// (harness.DefaultConfig), so TermTimeout can be 2×PrepareTimeout and still
-// be well under the shortest time the coordinator stays down.
-var blockCfg = proto.Config{
-	PrepareTimeout: 100 * time.Millisecond,
-	Tp:             100 * time.Millisecond,
-	ResendInterval: 20 * time.Millisecond,
-	TermTimeout:    200 * time.Millisecond,
-}
+// blockCfg is the timing for metric 7: the test-sized timeouts, with
+// TermTimeout at 2×PrepareTimeout, which is still well under the shortest
+// time the coordinator stays down.
+var blockCfg = func() proto.Config {
+	c := harness.DefaultConfig
+	c.TermTimeout = 2 * c.PrepareTimeout
+	return c
+}()
 
 // Metric 7, blocking time: how long prepared participants stay blocked after
 // the coordinator crashes, with and without cooperative termination. The
@@ -363,18 +362,33 @@ var blockCfg = proto.Config{
 // they have waited TermTimeout. In-memory logs, no network faults; outcomes
 // are polled every 2ms.
 func BenchmarkBlocking(b *testing.B) {
+	benchBlocking(b, crash.CoordAfterPartialSend, []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second})
+}
+
+// Metric 7 where cooperative termination can't help: the coordinator logs
+// commit and crashes before sending it to anyone (coord/after-decision-log),
+// so every participant is in doubt and no peer has an answer. On or off, they
+// stay blocked until the restart.
+func BenchmarkBlockingNobodyKnows(b *testing.B) {
+	benchBlocking(b, crash.CoordAfterDecisionLog, []time.Duration{500 * time.Millisecond, time.Second})
+}
+
+// benchBlocking crashes the coordinator at pt during one commit, restarts it
+// after each downtime in downs, and reports the time from the crash until
+// every participant has the outcome, with cooperative termination off and on.
+func benchBlocking(b *testing.B, pt crash.Point, downs []time.Duration) {
 	for _, term := range []string{"off", "on"} {
 		c := blockCfg
 		if term == "off" {
 			c.TermTimeout = 0
 		}
-		for _, down := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second} {
+		for _, down := range downs {
 			b.Run(fmt.Sprintf("term=%s/down=%v", term, down), func(b *testing.B) {
 				var total time.Duration
 				for i := 0; i < b.N; i++ {
 					b.StopTimer()
 					cl, rs := start(b, setup{parts: 3, resources: 1, config: c})
-					cl.Hooks(harness.CoordID).Arm(crash.CoordAfterPartialSend)
+					cl.Hooks(harness.CoordID).Arm(pt)
 					b.StartTimer()
 
 					tx, _, err := tryCommit(cl, rs[0])
@@ -384,11 +398,17 @@ func BenchmarkBlocking(b *testing.B) {
 					crashed := time.Now()
 					restarted := false
 					for len(cl.Outcomes(tx)) < len(cl.Parts) {
-						if !restarted && time.Since(crashed) >= down {
+						waited := time.Since(crashed)
+						if !restarted && waited >= down {
 							if err := cl.Restart(harness.CoordID); err != nil {
 								b.Fatal(err)
 							}
 							restarted = true
+						}
+						// Like settle: fail this run instead of spinning
+						// until go test's own timeout.
+						if waited > down+10*time.Second {
+							b.Fatalf("tx %d: only %v have an outcome %v after the crash", tx, cl.Outcomes(tx), waited)
 						}
 						time.Sleep(2 * time.Millisecond)
 					}
