@@ -128,6 +128,24 @@ func TestKillAndRestartCoordinator(t *testing.T) {
 	}
 }
 
+// Restart on a node that is already running leaves it alone: it is the same
+// coordinator afterwards, not one that was killed and started again.
+func TestRestartLeavesARunningNodeAlone(t *testing.T) {
+	r := newRig(t)
+	before := r.cl.Coord()
+	if nodes := r.post("/restart?node=coord"); !nodes["coord"].Up {
+		t.Fatalf("after restarting a running coordinator: %+v", nodes)
+	}
+	if r.cl.Coord() != before {
+		t.Fatal("restart replaced a coordinator that was already running")
+	}
+	p2 := r.cl.Part("p2")
+	r.post("/restart?node=p2")
+	if r.cl.Part("p2") != p2 {
+		t.Fatal("restart replaced a participant that was already running")
+	}
+}
+
 // Isolate cuts a node off without stopping it: it stays up, but a trip that
 // needs it times out. Heal reconnects everyone.
 func TestIsolateAndHeal(t *testing.T) {

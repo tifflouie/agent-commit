@@ -7,7 +7,7 @@
 //	mux.Handle("/control/", http.StripPrefix("/control", controls.Handler(cl)))
 //
 //	POST /kill?node=p2      stop the node; its memory is lost, its log survives
-//	POST /restart?node=p2   start it again from its log (recovery runs first)
+//	POST /restart?node=p2   start a stopped node from its log (recovery runs first)
 //	POST /isolate?node=p2   drop all traffic between the node and everyone else
 //	POST /heal              remove every partition
 //	GET  /nodes             the state of every node, without changing anything
@@ -19,6 +19,11 @@
 //
 // A node name the cluster doesn't have gets 404, and a GET on an action gets
 // 405, so a page reload or a link preview can never kill a node.
+//
+// Repeating an action changes nothing. In particular /restart leaves a node
+// that is already running alone, where the harness's own Restart would kill
+// it first: a second click on the page must not crash a healthy node. To
+// crash and recover a node, kill it, then restart it.
 package controls
 
 import (
@@ -57,7 +62,12 @@ func Handler(cl *harness.Cluster) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /kill", c.onNode(func(id proto.NodeID) error { return cl.Kill(id) }))
-	mux.HandleFunc("POST /restart", c.onNode(func(id proto.NodeID) error { return cl.Restart(id) }))
+	mux.HandleFunc("POST /restart", c.onNode(func(id proto.NodeID) error {
+		if cl.Up(id) {
+			return nil // already running; cl.Restart would kill it first
+		}
+		return cl.Restart(id)
+	}))
 	mux.HandleFunc("POST /isolate", c.onNode(func(id proto.NodeID) error {
 		cl.Isolate(id)
 		c.isolated[id] = true
