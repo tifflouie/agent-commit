@@ -96,3 +96,36 @@ func (a *Agent) rng(tx proto.TxID) *rand.Rand {
 	h.Write(b[:])
 	return rand.New(rand.NewSource(int64(h.Sum64())))
 }
+
+// Resources returns the options Choose picks, distinct and sorted, so the
+// participant locks exactly what Prepare will hold.
+func (a *Agent) Resources(tx proto.TxID, ops [][]byte) ([]proto.ResourceID, error) {
+	picks, err := a.picked(tx, ops)
+	if err != nil {
+		return nil, err
+	}
+	return a.Service.Resources(tx, picks)
+}
+
+// Prepare holds the options Choose picks, or votes no if any of them has no
+// units left. An unknown request votes no too.
+func (a *Agent) Prepare(tx proto.TxID, ops [][]byte) proto.Vote {
+	picks, err := a.picked(tx, ops)
+	if err != nil {
+		return proto.VoteNo
+	}
+	return a.Service.Prepare(tx, picks)
+}
+
+// picked is Choose, as the ops the mockbook books.
+func (a *Agent) picked(tx proto.TxID, ops [][]byte) ([][]byte, error) {
+	ids, err := a.Choose(tx, ops)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]byte, len(ids))
+	for i, id := range ids {
+		out[i] = []byte(id)
+	}
+	return out, nil
+}
