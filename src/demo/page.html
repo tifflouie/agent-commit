@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Trip Booking Demo</title>
+    <style>
+        :root {
+            --bg: #f6f7f9;
+            --panel: #ffffff;
+            --ink: #1c2330;
+            --muted: #667085;
+            --line: #e3e6eb;
+            --accent: #2f5bea;
+            --accent-ink: #ffffff;
+            --ok-bg: #e3f4ea;
+            --ok: #1d7a46;
+            --bad-bg: #fde8e7;
+            --bad: #b42318;
+            --wait-bg: #fff3d6;
+            --wait: #8a5a00;
+            --info-bg: #e8eefc;
+            --info: #2f4fb5;
+            --off-bg: #eceef2;
+            --off: #475467;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #12151b;
+                --panel: #1b2029;
+                --ink: #e8ebf0;
+                --muted: #98a2b3;
+                --line: #2c333f;
+                --accent: #6c8cff;
+                --accent-ink: #0d1220;
+                --ok-bg: #133a26;
+                --ok: #7ee2a8;
+                --bad-bg: #44191a;
+                --bad: #ff9b91;
+                --wait-bg: #3d2f0c;
+                --wait: #f5c96b;
+                --info-bg: #1d2a52;
+                --info: #a9bbff;
+                --off-bg: #262c36;
+                --off: #b6bfcc;
+            }
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        main {
+            max-width: 1180px;
+            margin: 0 auto;
+            padding: 28px 20px 48px;
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        h1 {
+            font-size: 24px;
+            margin: 0;
+            letter-spacing: -0.01em;
+        }
+
+        h2 {
+            font-size: 13px;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--muted);
+            margin: 28px 0 10px;
+        }
+
+        .sub {
+            color: var(--muted);
+            margin: 4px 0 0;
+        }
+
+        .live {
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .live::before {
+            content: "";
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--ok);
+            margin-right: 6px;
+            vertical-align: 1px;
+        }
+
+        .live.stale::before {
+            background: var(--bad);
+        }
+
+        .bar {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            align-items: center;
+            margin-top: 22px;
+        }
+
+        button {
+            font: inherit;
+            border: 1px solid var(--line);
+            background: var(--panel);
+            color: var(--ink);
+            border-radius: 8px;
+            padding: 9px 14px;
+            cursor: pointer;
+        }
+
+        button:hover:not(:disabled) {
+            border-color: var(--accent);
+        }
+
+        button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
+        button.primary {
+            background: var(--accent);
+            color: var(--accent-ink);
+            border-color: var(--accent);
+            font-weight: 600;
+        }
+
+        button.small {
+            padding: 4px 10px;
+            font-size: 13px;
+            border-radius: 6px;
+        }
+
+        #msg {
+            color: var(--bad);
+            font-size: 14px;
+            min-height: 1em;
+        }
+
+        .nodes {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 14px;
+        }
+
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 14px 16px;
+        }
+
+        .card.down {
+            border-style: dashed;
+        }
+
+        .card-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .role {
+            font-weight: 650;
+            text-transform: capitalize;
+            font-size: 16px;
+        }
+
+        .id {
+            color: var(--muted);
+            font-size: 13px;
+            margin-left: 6px;
+            font-weight: 400;
+        }
+
+        .opts {
+            list-style: none;
+            margin: 12px 0 0;
+            padding: 0;
+        }
+
+        .opts li {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 2px 8px;
+            padding: 6px 0;
+            border-top: 1px solid var(--line);
+            font-size: 14px;
+        }
+
+        .opts li:first-child {
+            border-top: 0;
+        }
+
+        .meter {
+            grid-column: 1 / -1;
+            height: 6px;
+            border-radius: 3px;
+            background: var(--off-bg);
+            overflow: hidden;
+            display: flex;
+        }
+
+        .meter .b {
+            background: var(--ok);
+        }
+
+        .meter .h {
+            background: var(--wait);
+        }
+
+        .count {
+            color: var(--muted);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .controls {
+            display: flex;
+            gap: 6px;
+            margin-top: 12px;
+            flex-wrap: wrap;
+        }
+
+        .chip {
+            display: inline-block;
+            font-size: 12.5px;
+            font-weight: 600;
+            padding: 2px 9px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+
+        .ok {
+            background: var(--ok-bg);
+            color: var(--ok);
+        }
+
+        .bad {
+            background: var(--bad-bg);
+            color: var(--bad);
+        }
+
+        .wait {
+            background: var(--wait-bg);
+            color: var(--wait);
+        }
+
+        .info {
+            background: var(--info-bg);
+            color: var(--info);
+        }
+
+        .off {
+            background: var(--off-bg);
+            color: var(--off);
+        }
+
+        .table-wrap {
+            overflow-x: auto;
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+        }
+
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            min-width: 860px;
+        }
+
+        th,
+        td {
+            text-align: left;
+            padding: 10px 12px;
+            border-top: 1px solid var(--line);
+            vertical-align: top;
+            font-size: 14px;
+        }
+
+        th {
+            border-top: 0;
+            color: var(--muted);
+            font-weight: 600;
+            font-size: 12.5px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        td .pick {
+            display: block;
+            margin-bottom: 4px;
+        }
+
+        td .why {
+            display: block;
+            color: var(--muted);
+            font-size: 13px;
+            margin-top: 4px;
+        }
+
+        .empty {
+            color: var(--muted);
+            padding: 22px 12px;
+            text-align: center;
+        }
+
+        .tx {
+            font-variant-numeric: tabular-nums;
+            color: var(--muted);
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <header>
+            <div>
+                <h1>Trip booking with two-phase commit</h1>
+                <p class="sub">A coordinator books a flight, a hotel and a meeting as one transaction: all three, or
+                    none.</p>
+            </div>
+            <span id="live" class="live">live</span>
+        </header>
+
+        <div class="bar">
+            <button class="primary" data-scenario="trip">Book a trip</button>
+            <button data-scenario="soldout">Book with the sold-out hotel</button>
+            <button data-scenario="coordcrash">Coordinator crashes mid-trip</button>
+            <button id="heal" class="small" hidden>Heal network</button>
+            <span id="msg" role="status"></span>
+        </div>
+
+        <h2>Nodes</h2>
+        <div id="nodes" class="nodes"></div>
+
+        <h2>Trips</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Tx</th>
+                        <th>Scenario</th>
+                        <th>Coordinator</th>
+                        <th>Flight (p1)</th>
+                        <th>Hotel (p2)</th>
+                        <th>Calendar (p3)</th>
+                        <th>Outcome</th>
+                    </tr>
+                </thead>
+                <tbody id="trips">
+                    <tr>
+                        <td colspan="7" class="empty">No trips yet. Book one above.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </main>
+
+    <script>
+        // The crash controls (demo/controls) are optional: their buttons appear only
+        // if GET /control/nodes answers.
+        let controls = false;
+        let isolated = {};
+        let state = null;
+
+        const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+        function chip(text) {
+            if (!text) return '<span class="chip off">no record</span>';
+            let cls = "info";
+            if (/^committed$|^commit/.test(text)) cls = "ok";
+            if (/abort|voted no|failed|crashed/.test(text)) cls = "bad";
+            if (/waiting|running/.test(text)) cls = "wait";
+            if (/down/.test(text)) cls = "off";
+            return `<span class="chip ${cls}">${esc(text)}</span>`;
+        }
+
+        function renderNodes(nodes) {
+            document.getElementById("nodes").innerHTML = nodes.map(n => {
+                const status = n.up ? '<span class="chip ok">up</span>' : '<span class="chip off">down</span>';
+                const iso = isolated[n.id] ? ' <span class="chip wait">isolated</span>' : "";
+                const opts = (n.options || []).map(o => {
+                    const b = o.stock ? 100 * o.booked / o.stock : 0, h = o.stock ? 100 * o.held / o.stock : 0;
+                    const label = o.stock === 0 ? "sold out" : `${o.booked}/${o.stock} booked` + (o.held ? `, ${o.held} held` : "");
+                    return `<li><span>${esc(o.id)}</span><span class="count">${label}</span>
+        <span class="meter"><span class="b" style="width:${b}%"></span><span class="h" style="width:${h}%"></span></span></li>`;
+                }).join("");
+                const ctl = controls ? `<div class="controls">
+        <button class="small" data-act="kill" data-node="${esc(n.id)}" ${n.up ? "" : "disabled"}>Kill</button>
+        <button class="small" data-act="restart" data-node="${esc(n.id)}">Restart</button>
+        <button class="small" data-act="isolate" data-node="${esc(n.id)}" ${isolated[n.id] ? "disabled" : ""}>Isolate</button>
+      </div>` : "";
+                return `<div class="card ${n.up ? "" : "down"}">
+      <div class="card-head"><span class="role">${esc(n.role)}<span class="id">${esc(n.id)}</span></span><span>${status}${iso}</span></div>
+      ${opts ? `<ul class="opts">${opts}</ul>` : ""}${ctl}</div>`;
+            }).join("");
+        }
+
+        function renderTrips(trips, nodes) {
+            const body = document.getElementById("trips");
+            if (!trips.length) return;
+            const parts = nodes.filter(n => n.role !== "coordinator").map(n => n.id);
+            body.innerHTML = trips.map(t => {
+                const legs = parts.map(p => {
+                    const l = (t.legs || {})[p];
+                    if (!l) return "<td>–</td>";
+                    return `<td><span class="pick">${esc(l.pick || l.request)}</span>${chip(l.state)}</td>`;
+                }).join("");
+                const why = t.reason ? `<span class="why">${esc(t.reason)}</span>` : "";
+                return `<tr><td class="tx">${t.tx || "–"}</td><td>${esc(t.scenario)}</td>
+      <td>${t.tx ? chip(t.coord) : "–"}</td>${legs}<td>${chip(t.outcome)}${why}</td></tr>`;
+            }).join("");
+        }
+
+        function render() {
+            if (!state) return;
+            renderNodes(state.nodes);
+            renderTrips(state.trips, state.nodes);
+            const coordUp = state.nodes[0] && state.nodes[0].up;
+            document.querySelectorAll("[data-scenario]").forEach(b => b.disabled = state.busy || !coordUp);
+            document.getElementById("heal").hidden = !controls;
+        }
+
+        async function poll() {
+            const live = document.getElementById("live");
+            try {
+                const r = await fetch("/api/state");
+                state = await r.json();
+                if (controls) {
+                    const c = await fetch("/control/nodes");
+                    if (c.ok) isolated = Object.fromEntries((await c.json()).map(n => [n.id, n.isolated]));
+                }
+                live.className = "live";
+                render();
+            } catch (e) {
+                live.className = "live stale";
+            }
+        }
+
+        async function post(url) {
+            const msg = document.getElementById("msg");
+            msg.textContent = "";
+            const r = await fetch(url, { method: "POST" });
+            if (!r.ok) msg.textContent = (await r.text()).trim();
+            poll();
+        }
+
+        document.addEventListener("click", e => {
+            const b = e.target.closest("button");
+            if (!b || b.disabled) return;
+            if (b.dataset.scenario) post("/api/trip?scenario=" + b.dataset.scenario);
+            if (b.dataset.act) post(`/control/${b.dataset.act}?node=${encodeURIComponent(b.dataset.node)}`);
+            if (b.id === "heal") post("/control/heal");
+        });
+
+        fetch("/control/nodes").then(r => { controls = r.ok; }).catch(() => { }).finally(() => {
+            poll();
+            setInterval(poll, 400);
+        });
+    </script>
+</body>
+
+</html>
