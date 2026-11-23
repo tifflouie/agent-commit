@@ -53,6 +53,15 @@ func (s *Service) Bookings(r proto.ResourceID) int {
 	return s.booked[r]
 }
 
+// Held returns how many units of r are on hold for prepared transactions
+// that haven't committed or aborted yet. Tests use it to check that every
+// hold was released.
+func (s *Service) Held(r proto.ResourceID) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.onHold[r]
+}
+
 // Resources returns the distinct resources tx's ops name, sorted so locks are
 // always taken in the same order. An unknown resource is an error.
 func (s *Service) Resources(tx proto.TxID, ops [][]byte) ([]proto.ResourceID, error) {

@@ -165,3 +165,21 @@ func TestRepeatedPrepareHoldsOnce(t *testing.T) {
 		t.Fatal("tx 1's repeated Prepare held a second seat")
 	}
 }
+
+// Held counts units on hold until each transaction commits or aborts.
+func TestHeldTracksHolds(t *testing.T) {
+	s := New(map[proto.ResourceID]int{"seat": 2})
+	s.Prepare(1, ops("seat"))
+	s.Prepare(2, ops("seat"))
+	if h := s.Held("seat"); h != 2 {
+		t.Fatalf("Held = %d after two Prepares, want 2", h)
+	}
+	s.Commit(1)
+	s.Abort(2)
+	if h := s.Held("seat"); h != 0 {
+		t.Fatalf("Held = %d after Commit and Abort, want 0", h)
+	}
+	if b := s.Bookings("seat"); b != 1 {
+		t.Fatalf("Bookings = %d, want 1", b)
+	}
+}

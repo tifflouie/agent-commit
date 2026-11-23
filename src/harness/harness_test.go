@@ -3,6 +3,7 @@ package harness
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"p3/coord"
 	"p3/crash"
+	"p3/lockmanager"
 	"p3/mockbook"
 	"p3/proto"
 	"p3/simnet"
@@ -417,5 +419,52 @@ func TestPartialConfigGetsDefaults(t *testing.T) {
 	want.TermTimeout = 3 * DefaultConfig.PrepareTimeout
 	if cl.Cfg != want {
 		t.Fatalf("Cfg = %+v, want %+v", cl.Cfg, want)
+	}
+}
+
+// Each participant's lock history survives restarts, and each restart is
+// marked with an OpReset, since a restarted node holds no locks.
+func TestLockHistorySpansRestarts(t *testing.T) {
+	cl, err := Start(t, Options{Capacity: map[proto.ResourceID]int{"seat": 1}, RecordLocks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cl.Client()
+	tx, _ := c.Begin()
+	c.Stage(tx, "p1", []byte("seat"))
+	if out, err := c.Commit(tx); err != nil || out.Decision != proto.DecisionCommit {
+		t.Fatalf("Commit = %+v, %v", out, err)
+	}
+	if _, err := cl.WaitOutcome(tx, []proto.NodeID{"p1"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Kill("p1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Restart("p1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []lockmanager.Event{
+		{Op: lockmanager.OpReset},
+		{Op: lockmanager.OpLock, Tx: tx, Resource: "seat"},
+		{Op: lockmanager.OpUnlock, Tx: tx, Resource: "seat"},
+		{Op: lockmanager.OpReset},
+	}
+	if got := cl.LockHistory("p1"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("lock history\n got %v\nwant %v", got, want)
+	}
+}
+
+// Without RecordLocks, nothing is recorded, so benchmarks don't pay for it.
+func TestLockHistoryOffByDefault(t *testing.T) {
+	cl := start(t, Options{Capacity: map[proto.ResourceID]int{"seat": 1}})
+	c := cl.Client()
+	tx, _ := c.Begin()
+	c.Stage(tx, "p1", []byte("seat"))
+	if _, err := c.Commit(tx); err != nil {
+		t.Fatal(err)
+	}
+	if h := cl.LockHistory("p1"); h != nil {
+		t.Fatalf("LockHistory without RecordLocks = %v, want nil", h)
 	}
 }
