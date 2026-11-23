@@ -2,6 +2,7 @@ package harness
 
 import (
 	"testing"
+	"time"
 
 	"p3/crash"
 	"p3/proto"
@@ -63,4 +64,49 @@ func TestPartCrashBeforeVoteLog(t *testing.T) {
 		}
 		checkBooked(t, cl, cl.Parts, "seat", 1)
 	})
+}
+
+// The coordinator and an in-doubt participant crash together, then both
+// restart. Every participant voted yes; p2 comes back remembering only its
+// vote and asks the coordinator, which must answer from its log: commit if
+// it logged commit, abort if it logged nothing. p2 comes back first, so its
+// Queries are already waiting when the coordinator starts, and the
+// coordinator must not answer any of them before it has recovered (the case
+// behind PR #9). Every participant ends with the same outcome.
+func TestCoordAndPartCrashTogether(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		pt     crash.Point
+		want   proto.Decision
+		booked int
+	}{
+		{"decision logged", crash.CoordAfterDecisionLog, proto.DecisionCommit, 1},
+		{"no decision logged", crash.CoordBeforeDecisionLog, proto.DecisionAbort, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withAndWithoutWAL(t, func(t *testing.T, o Options) {
+				cl := start(t, o)
+				tx := bookUntilCrash(t, cl, c.pt)
+				if err := cl.Kill("p2"); err != nil { // in doubt: its memory goes, its log stays
+					t.Fatal(err)
+				}
+				time.Sleep(3 * cl.Cfg.Tp)
+				checkUndecided(t, cl, tx, []proto.NodeID{"p1", "p3"}, "with the coordinator down; they voted yes and must wait")
+				if err := cl.Restart("p2"); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(3 * cl.Cfg.ResendInterval) // p2 asks a coordinator that isn't there
+				checkUndecided(t, cl, tx, []proto.NodeID{"p2"}, "after restarting in doubt with the coordinator down")
+				if err := cl.Restart(CoordID); err != nil {
+					t.Fatal(err)
+				}
+				if d := waitOutcome(t, cl, tx); d != c.want {
+					t.Fatalf("participants decided %v, want %v", d, c.want)
+				}
+				waitEnd(t, cl, tx)
+				checkBooked(t, cl, cl.Parts, "seat", c.booked)
+				checkNothingHeld(t, cl, "seat")
+			})
+		})
+	}
 }
