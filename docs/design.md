@@ -16,6 +16,7 @@ Decisions both partners code against. Change only by agreement.
 | `participant` | Participant library around a Handler | Tiffany |
 | `lockmanager` | The participant's no-wait lock manager, with an optional lock history for tests | Tiffany |
 | `mockbook` | Booking service used as the Handler in tests | Tiffany |
+| `demo/controls` | Demo crash controls: kill, restart, isolate, heal over HTTP | Su |
 
 ## Concurrency model
 
