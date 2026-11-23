@@ -197,3 +197,22 @@ func TestScriptedAgents(t *testing.T) {
 		}
 	}
 }
+
+// Options and Stock describe the catalog, for the status page, and don't
+// change as things get booked.
+func TestOptionsAndStock(t *testing.T) {
+	c := Catalog{
+		Stock:    map[proto.ResourceID]int{"b": 2, "a": 1},
+		Requests: map[string][]proto.ResourceID{"any": {"a", "b"}},
+	}
+	a := newAgent(t, "hotel", 1, c)
+	c.Stock["a"] = 99 // the caller's map isn't the agent's
+	if got := a.Options(); !reflect.DeepEqual(got, []proto.ResourceID{"a", "b"}) {
+		t.Fatalf("Options = %v, want [a b]", got)
+	}
+	a.Prepare(1, ops("any"))
+	a.Commit(1)
+	if a.Stock("a") != 1 || a.Stock("b") != 2 {
+		t.Fatalf("Stock = %d, %d; want 1, 2", a.Stock("a"), a.Stock("b"))
+	}
+}
