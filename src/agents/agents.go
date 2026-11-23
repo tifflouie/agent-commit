@@ -18,7 +18,10 @@
 package agents
 
 import (
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
+	"math/rand"
 
 	"p3/mockbook"
 	"p3/proto"
@@ -65,3 +68,31 @@ func New(name string, seed int64, c Catalog) (*Agent, error) {
 
 // Name is the agent's name, such as "hotel".
 func (a *Agent) Name() string { return a.name }
+
+// Choose returns the option the agent picks for each of tx's ops, in order.
+// The same seed, agent name, tx and ops always give the same picks.
+func (a *Agent) Choose(tx proto.TxID, ops [][]byte) ([]proto.ResourceID, error) {
+	rng := a.rng(tx)
+	picks := make([]proto.ResourceID, len(ops))
+	for i, op := range ops {
+		opts, ok := a.requests[string(op)]
+		if !ok {
+			return nil, fmt.Errorf("agents: %s has no request %q", a.name, op)
+		}
+		picks[i] = opts[rng.Intn(len(opts))]
+	}
+	return picks, nil
+}
+
+// rng is the generator for tx's picks. The agent's name is in the seed too,
+// so the agents in one trip don't all pick their first option together.
+func (a *Agent) rng(tx proto.TxID) *rand.Rand {
+	h := fnv.New64a()
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], uint64(a.seed))
+	h.Write(b[:])
+	h.Write([]byte(a.name))
+	binary.LittleEndian.PutUint64(b[:], uint64(tx))
+	h.Write(b[:])
+	return rand.New(rand.NewSource(int64(h.Sum64())))
+}
