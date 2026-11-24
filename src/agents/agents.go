@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand"
+	"sort"
 
 	"p3/mockbook"
 	"p3/proto"
@@ -44,6 +45,7 @@ type Agent struct {
 	name     string
 	seed     int64
 	requests map[string][]proto.ResourceID
+	stock    map[proto.ResourceID]int
 }
 
 // New returns an agent that books from c. seed is the run's seed.
@@ -63,8 +65,25 @@ func New(name string, seed int64, c Catalog) (*Agent, error) {
 		}
 		requests[req] = append([]proto.ResourceID(nil), opts...)
 	}
-	return &Agent{Service: mockbook.New(c.Stock), name: name, seed: seed, requests: requests}, nil
+	stock := make(map[proto.ResourceID]int, len(c.Stock))
+	for o, n := range c.Stock {
+		stock[o] = n
+	}
+	return &Agent{Service: mockbook.New(c.Stock), name: name, seed: seed, requests: requests, stock: stock}, nil
 }
+
+// Options lists everything the agent can book, sorted, for the status page.
+func (a *Agent) Options() []proto.ResourceID {
+	out := make([]proto.ResourceID, 0, len(a.stock))
+	for o := range a.stock {
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// Stock is how many units of option o there are in all, booked or not.
+func (a *Agent) Stock(o proto.ResourceID) int { return a.stock[o] }
 
 // Name is the agent's name, such as "hotel".
 func (a *Agent) Name() string { return a.name }
