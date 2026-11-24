@@ -420,7 +420,7 @@
 
         function renderTrips(trips, nodes) {
             const body = document.getElementById("trips");
-            if (!trips.length) return;
+            if (!trips || !trips.length) return;
             const parts = nodes.filter(n => n.role !== "coordinator").map(n => n.id);
             body.innerHTML = trips.map(t => {
                 const legs = parts.map(p => {
