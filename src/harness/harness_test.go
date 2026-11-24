@@ -26,8 +26,25 @@ import (
 
 const wait = 2 * time.Second
 
+// diskConfig is DefaultConfig for a cluster on real wal files (Options.Dir).
+// There every vote waits for an fsync. On macOS that is about 8ms, but now
+// and then one takes well over 100ms, and a vote that late turns a commit
+// into a "prepare timeout" abort. PrepareTimeout is raised clear of that. The
+// other timeouts don't wait on the disk, so they stay as they are.
+//
+// start applies it to any cluster with Dir set and no Config of its own, so
+// a test only needs it by name to change another timeout on top.
+func diskConfig() proto.Config {
+	cfg := DefaultConfig
+	cfg.PrepareTimeout = 10 * cfg.PrepareTimeout
+	return cfg
+}
+
 func start(t *testing.T, o Options) *Cluster {
 	t.Helper()
+	if o.Dir != "" && o.Config == (proto.Config{}) {
+		o.Config = diskConfig() // every vote on a wal waits for an fsync
+	}
 	var (
 		c   *Cluster
 		err error

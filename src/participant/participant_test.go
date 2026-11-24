@@ -32,6 +32,7 @@ type rig struct {
 	book    *mockbook.Service
 	handler proto.Handler
 	hooks   *crash.Hooks
+	cfg     proto.Config // zero means testConfig
 	p       *Participant
 }
 
@@ -52,13 +53,17 @@ func newRig(t *testing.T, capacity map[proto.ResourceID]int) *rig {
 
 func (r *rig) start() {
 	r.t.Helper()
+	cfg := r.cfg
+	if cfg == (proto.Config{}) {
+		cfg = testConfig
+	}
 	p, err := New(Options{
 		ID:          "p1",
 		Coordinator: "coord",
 		Transport:   r.net.Endpoint("p1"),
 		Log:         r.log,
 		Handler:     r.handler,
-		Config:      testConfig,
+		Config:      cfg,
 		Hooks:       r.hooks,
 	})
 	if err != nil {

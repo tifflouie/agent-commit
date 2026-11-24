@@ -9,6 +9,7 @@ import (
 
 	"p3/coord"
 	"p3/crash"
+	"p3/mockbook"
 	"p3/proto"
 )
 
@@ -106,6 +107,13 @@ func TestCoordCrashBeforeDecisionLog(t *testing.T) {
 		}
 		waitEnd(t, cl, tx)
 		checkBooked(t, cl, cl.Parts, "seat", 0)
+		// Bookings can't show a seat still on hold, and with 5 in stock the
+		// next transaction wouldn't notice one either.
+		for _, p := range cl.Parts {
+			if h := cl.Book(p).Held("seat"); h != 0 {
+				t.Errorf("%s still holds %d seat(s) after the abort", p, h)
+			}
+		}
 
 		// The aborted transaction left no lock behind: the next one commits.
 		tx2, out, err := book(t, cl, onEach(cl.Parts, "seat"))
@@ -125,6 +133,15 @@ func TestCoordCrashBeforeDecisionLog(t *testing.T) {
 // which gets the decision a second time.
 func TestCoordCrashAfterPartialDecisionSend(t *testing.T) {
 	withAndWithoutWAL(t, func(t *testing.T, o Options) {
+		// Count how often each participant applies an outcome. mockbook's
+		// Commit does nothing the second time, so bookings alone can't show
+		// p1 applying its commit twice.
+		counters := make(map[proto.NodeID]*counting)
+		o.Handlers = make(map[proto.NodeID]proto.Handler)
+		for _, p := range []proto.NodeID{"p1", "p2", "p3"} {
+			counters[p] = newCounting(mockbook.New(o.Capacity))
+			o.Handlers[p] = counters[p]
+		}
 		cl := start(t, o)
 		tx := bookUntilCrash(t, cl, crash.CoordAfterPartialSend)
 		if d, err := cl.WaitOutcome(tx, []proto.NodeID{"p1"}, wait); err != nil || d != proto.DecisionCommit {
@@ -140,6 +157,11 @@ func TestCoordCrashAfterPartialDecisionSend(t *testing.T) {
 			t.Fatalf("after restart participants decided %v, want the logged commit", d)
 		}
 		waitEnd(t, cl, tx)
-		checkBooked(t, cl, cl.Parts, "seat", 1)
+		for p, c := range counters {
+			c.check(t, p) // p1 got the commit twice but applied it once
+			if got := c.Bookings("seat"); got != 1 {
+				t.Errorf("%s booked %d seats, want 1", p, got)
+			}
+		}
 	})
 }

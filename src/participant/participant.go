@@ -13,6 +13,10 @@
 //
 // On Decision: log DECISION, apply it through the Handler, log DONE, release
 // the locks, ack. A repeated Decision is acked again without being reapplied.
+//
+// A participant still waiting for its decision after Config.TermTimeout asks
+// the transaction's other participants (cooperative termination); see
+// termination.go.
 package participant
 
 import (
@@ -56,9 +60,10 @@ type txn struct {
 	resources    []proto.ResourceID
 	participants []proto.NodeID // everyone in the transaction, from Prepare
 	decision     proto.Decision
-	logged       bool // DECISION record written
-	done         bool // decision applied through the Handler
-	inDoubt      bool // voted yes before a restart; resolved with MsgQuery
+	logged       bool      // DECISION record written
+	done         bool      // decision applied through the Handler
+	inDoubt      bool      // voted yes before a restart; resolved with MsgQuery
+	since        time.Time // when the wait for the decision began: the yes vote, or the restart
 }
 
 type Participant struct {
@@ -113,6 +118,7 @@ func New(o Options) (*Participant, error) {
 	for tx, t := range p.txs {
 		if t.phase == voted {
 			t.inDoubt = true
+			t.since = time.Now()
 			if ok, holder := p.locks.TryLock(tx, t.resources); !ok {
 				o.Transport.Close()
 				return nil, fmt.Errorf("participant %s: replay: tx %d is prepared on a resource tx %d also holds", o.ID, tx, holder)
@@ -228,9 +234,14 @@ func (p *Participant) run() {
 				p.onPrepare(m)
 			case proto.MsgDecision:
 				p.onDecision(m)
+			case proto.MsgPeerQuery:
+				p.onPeerQuery(m)
+			case proto.MsgPeerAnswer:
+				p.onPeerAnswer(m)
 			}
 		case <-tick.C:
 			p.sendQueries()
+			p.sendPeerQueries()
 		}
 	}
 }
@@ -281,7 +292,7 @@ func (p *Participant) onPrepare(m proto.Message) {
 	p.o.Hooks.Hit(crash.PartAfterVoteLog)
 
 	if vote == proto.VoteYes {
-		t.phase = voted
+		t.phase, t.since = voted, time.Now()
 	} else {
 		// A no vote decides the transaction here. Abort releases anything
 		// Prepare held (it voted yes but too late, for instance).
@@ -326,6 +337,13 @@ func (p *Participant) onDecision(m proto.Message) {
 // apply carries out a logged decision, logs DONE, releases the locks, and
 // acks.
 func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
+	p.finish(tx, t)
+	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
+}
+
+// finish is apply without the ack, for a decision that didn't come from the
+// coordinator (cooperative termination).
+func (p *Participant) finish(tx proto.TxID, t *txn) {
 	if t.decision == proto.DecisionCommit {
 		if err := p.o.Handler.Commit(tx); err != nil {
 			p.fail("handler-commit", err) // VoteYes promised Commit would succeed
@@ -338,7 +356,6 @@ func (p *Participant) apply(tx proto.TxID, t *txn, ackTo proto.NodeID) {
 	t.done = true
 	p.locks.Unlock(tx)
 	p.setOutcome(tx, t.decision)
-	p.send(proto.Message{Type: proto.MsgAck, To: ackTo, Tx: tx})
 }
 
 // sendQueries asks the coordinator about every transaction that was waiting
