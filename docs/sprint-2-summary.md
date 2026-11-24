@@ -6,7 +6,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 |---|---|
 | **Partner 1** | Su Li, suli |
 | **Partner 2** | Tiffany Louie, tlouie2 |
-| **Commit summarized** | [Commit hash of the state this summary describes] |
+| **Commit summarized** | e351255 |
 
 ## 1. Sprint goals and status
 
@@ -15,7 +15,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 | **Goal** | **Status** |
 |---|---|
 | Cooperative termination protocol and benchmarks for blocking participants after a coordinator crash | Done |
-| Consistency, Isolation, Idempotency, and Deadlock freedom tests; Lock manager for concurrent transactions, | Done |
+| Consistency, Isolation, Idempotency, and Deadlock freedom tests; Lock manager for concurrent transactions | Done |
 | Crash tests on every named point in the protocol; Minimal demo | Done |
 
 *For any goal not done, say briefly why and what you will do about it.*
