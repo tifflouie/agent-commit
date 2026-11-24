@@ -2,7 +2,7 @@
 
 Use this template for both sprint summaries. For each sprint, commit a single summary to your GitHub repo and mark all partners. Please keep your submission under two pages.
 
-| **Sprint** | [1 or 2] |
+| **Sprint** | 2 |
 |---|---|
 | **Partner 1** | Su Li, suli |
 | **Partner 2** | Tiffany Louie, tlouie2 |
@@ -30,15 +30,21 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 Each participant now uses a lock manager instead of its own lock map, with the same no-wait design, which prevents deadlock. The lock manager can also record the lock history, which makes the Isolation test possible which checks that no two transactions hold the same resource at the same time. For our demo, we originally planned to use an LLM to choose which option each agent books. Since the LLM call would happen during Prepare, its latency could let Tp elapse and abort the transaction. Thus, we decided to write scripted agents that simulate picking among the options. This simplification also reduces costs, since an LLM requires API access and credits. To prevent overbooking, we designed our agents to pick an option in Resources instead of Prepare, so the participant locks the option that will actually be booked before checking availability.
 
+(TODO, Su)
+
 ## 3. Correctness testing (Goal 2)
 
 *In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
 
 We tested four properties, which were run on concurrent transactions seeded with network faults. Our consistency tests check that the final bookings are the same as what was said to be committed, that we never book more than what we have, and that nothing is left on hold. Our isolation tests replay the participant's lock history to check that no two transactions hold the same resource at the same time. Our idempotency tests check that no transaction's decision is applied more than once. Our deadlock freedom tests check that our transactions are completed before the coordinator's PrepareTimeout. To verify that these tests capture what they're supposed to, we planted bugs by applying repeated decisions, keeping a hold after an abort, and overbooking to confirm that the tests fail. We also performed full-cluster participant crash tests to check how the participant and coordinator react to different changes.
 
+(TODO, Su)
+
 ## 4. Performance evaluation (Goal 2)
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
+
+(TODO, Su)
 
 ## 5. Demonstration application (Goal 3)
 
