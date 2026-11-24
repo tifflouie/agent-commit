@@ -71,3 +71,5 @@ If time runs short, we will just present the page as it is now without status pa
 ## 8. Risks and questions for course staff
 
 *What could stop you from meeting your goals? Is there anything you would like our feedback on?*
+
+When we run randomized tests across many seeds to check that all our properties hold, we might find bugs late, close to our final presentation, so we will run them early. 
