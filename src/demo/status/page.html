@@ -391,7 +391,7 @@
             if (!text) return '<span class="chip off">no record</span>';
             let cls = "info";
             if (/^committed$|^commit/.test(text)) cls = "ok";
-            if (/abort|voted no|failed|crashed/.test(text)) cls = "bad";
+            if (/abort|voted no|failed|crashed|killed/.test(text)) cls = "bad";
             if (/waiting|running/.test(text)) cls = "wait";
             if (/down/.test(text)) cls = "off";
             return `<span class="chip ${cls}">${esc(text)}</span>`;
