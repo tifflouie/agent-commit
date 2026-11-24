@@ -62,6 +62,11 @@ The demo application is working end-to-end with three agents (flight, hotel, cal
 
 | **Goal** | **Owner** |
 |---|---|
+| Improve recovery visualization on status page | Tiffany |
+| Run the randomized tests across seeds and check that all properties hold | Su |
+| Run through demo and presentation | Both |
+
+If time runs short, we will just present the page as it is now without status page improvements. 
 
 ## 8. Risks and questions for course staff
 
