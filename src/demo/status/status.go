@@ -81,7 +81,8 @@ type trip struct {
 	tx       proto.TxID // 0 until Begin succeeds
 	scenario string
 	requests map[proto.NodeID]string
-	outcome  string // running, committed, aborted, coordinator crashed or killed, failed
+	picks    map[proto.NodeID]string // what each agent picked; fixed once tx is known
+	outcome  string                  // running, committed, aborted, coordinator crashed or killed, failed
 	reason   string
 }
 
@@ -94,7 +95,7 @@ func (s *Server) startTrip(sc scenario) error {
 		return errBusy
 	}
 	s.busy = true
-	tr := &trip{scenario: sc.label, requests: make(map[proto.NodeID]string), outcome: "running"}
+	tr := &trip{scenario: sc.label, requests: make(map[proto.NodeID]string), picks: make(map[proto.NodeID]string), outcome: "running"}
 	s.trips = append(s.trips, tr)
 	go s.run(tr, sc)
 	return nil
@@ -123,7 +124,13 @@ func (s *Server) book(tr *trip, sc scenario) (outcome, reason string) {
 	s.mu.Lock()
 	tr.tx = tx
 	for p, a := range s.agents {
-		tr.requests[p] = request(a.Name(), sc)
+		req := request(a.Name(), sc)
+		tr.requests[p] = req
+		// A pick depends only on the seed and tx, so it's worked out once,
+		// here, not on every poll.
+		if picks, err := a.Choose(tx, [][]byte{[]byte(req)}); err == nil {
+			tr.picks[p] = string(picks[0])
+		}
 	}
 	reqs := tr.requests
 	s.mu.Unlock()
@@ -228,11 +235,7 @@ func (s *Server) State() State {
 		if tr.tx != 0 {
 			t.Coord = coordLog[tr.tx]
 			for p, req := range tr.requests {
-				leg := Leg{Request: req, State: partLogs[p][tr.tx]}
-				if picks, err := s.agents[p].Choose(tr.tx, [][]byte{[]byte(req)}); err == nil {
-					leg.Pick = string(picks[0])
-				}
-				t.Legs[p] = leg
+				t.Legs[p] = Leg{Request: req, Pick: tr.picks[p], State: partLogs[p][tr.tx]}
 			}
 		}
 		st.Trips = append(st.Trips, t)
