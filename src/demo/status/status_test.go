@@ -78,8 +78,8 @@ type rig struct {
 }
 
 // newRig starts the three agents on a cluster, with cooperative termination
-// on, and the status page in front of it.
-func newRig(t *testing.T) *rig {
+// on, and the status page in front of it. Each tweak changes the config.
+func newRig(t *testing.T, tweaks ...func(*proto.Config)) *rig {
 	seed := simnet.Seed(t)
 	ag := map[proto.NodeID]*agents.Agent{"p1": agents.Flight(seed), "p2": agents.Hotel(seed), "p3": agents.Calendar(seed)}
 	handlers := make(map[proto.NodeID]proto.Handler)
@@ -88,6 +88,9 @@ func newRig(t *testing.T) *rig {
 	}
 	cfg := harness.DefaultConfig
 	cfg.TermTimeout = 2 * cfg.PrepareTimeout
+	for _, f := range tweaks {
+		f(&cfg)
+	}
 	cl, err := harness.Start(t, harness.Options{Seed: seed, Config: cfg, Handlers: handlers})
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +264,44 @@ func TestCoordinatorCrashMidTrip(t *testing.T) {
 		return tr.Coord == "committed" && node(st, harness.CoordID).Up && tr.Legs["p1"].State == "committed" &&
 			tr.Legs["p2"].State == "committed" && tr.Legs["p3"].State == "committed"
 	})
+}
+
+// The crash controls kill the coordinator during the crash trip, before it
+// reaches the crash point. The trip shows it killed, not crashed, and the
+// point doesn't stay armed: the restarted coordinator aborts the trip
+// without crashing, and the next trip commits.
+func TestCoordinatorKilledBeforeCrashPoint(t *testing.T) {
+	r := newRig(t, func(c *proto.Config) { c.PrepareTimeout, c.TermTimeout = time.Minute, 2*time.Minute })
+	if err := r.cl.Kill("p2"); err != nil { // so the coordinator waits for p2's vote
+		t.Fatal(err)
+	}
+	r.book("coordcrash")
+	r.waitFor("the flight and calendar waiting on p2's vote", func(st State) bool {
+		tr := st.Trips[0]
+		return tr.Coord == "collecting votes" && tr.Legs["p1"].State == "voted yes, waiting" && tr.Legs["p3"].State == "voted yes, waiting"
+	})
+	if err := r.cl.Kill(harness.CoordID); err != nil {
+		t.Fatal(err)
+	}
+	st := r.waitFor("the trip ended", func(st State) bool { return !st.Busy })
+	if tr := st.Trips[0]; tr.Outcome != "coordinator killed" {
+		t.Fatalf("trip = %+v; want outcome %q", tr, "coordinator killed")
+	}
+	for _, id := range []proto.NodeID{"p2", harness.CoordID} {
+		if err := r.cl.Restart(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.waitFor("the restarted coordinator aborted the trip", func(st State) bool {
+		tr := st.Trips[0]
+		return node(st, harness.CoordID).Up && tr.Coord == "aborted" &&
+			tr.Legs["p1"].State == "aborted" && tr.Legs["p3"].State == "aborted"
+	})
+	r.book("trip")
+	st = r.waitFor("the next trip ended", func(st State) bool { return len(st.Trips) == 2 && !st.Busy })
+	if tr := st.Trips[0]; tr.Outcome != "committed" || !node(st, harness.CoordID).Up {
+		t.Fatalf("next trip = %+v, coordinator up %v; want committed, coordinator up", tr, node(st, harness.CoordID).Up)
+	}
 }
 
 // A killed coordinator (the crash controls' Kill) is gone from the cluster,
