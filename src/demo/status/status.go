@@ -81,7 +81,7 @@ type trip struct {
 	tx       proto.TxID // 0 until Begin succeeds
 	scenario string
 	requests map[proto.NodeID]string
-	outcome  string // running, committed, aborted, coordinator crashed, failed
+	outcome  string // running, committed, aborted, coordinator crashed or killed, failed
 	reason   string
 }
 
@@ -133,12 +133,24 @@ func (s *Server) book(tr *trip, sc scenario) (outcome, reason string) {
 		}
 	}
 	if sc.crash != "" {
-		s.cl.Hooks(harness.CoordID).Arm(sc.crash)
+		hooks := s.cl.Hooks(harness.CoordID)
+		hooks.Arm(sc.crash)
+		// If Commit ends without reaching the point (the crash controls
+		// killed the coordinator first), it mustn't stay armed: the hooks
+		// outlive a restart, so the restarted coordinator, or the next
+		// trip, would crash there instead.
+		defer hooks.Disarm(sc.crash)
 	}
 	out, err := co.Commit(tx)
 	switch {
 	case errors.Is(err, coord.ErrStopped):
-		return "coordinator crashed", "before it told every agent the outcome"
+		if _, crashed := co.Dead(); crashed { // the point armed above
+			return "coordinator crashed", "before it told every agent the outcome"
+		}
+		if err := co.Err(); err != nil {
+			return "failed", err.Error()
+		}
+		return "coordinator killed", "before the trip finished"
 	case err != nil:
 		return "failed", err.Error()
 	case out.Decision == proto.DecisionCommit:
