@@ -213,7 +213,10 @@ type Leg struct {
 func (s *Server) State() State {
 	coordLog := coordStates(s.cl.Log(harness.CoordID))
 	partLogs := make(map[proto.NodeID]map[proto.TxID]string)
-	st := State{Nodes: []Node{{ID: harness.CoordID, Role: "coordinator", Up: s.cl.Up(harness.CoordID)}}}
+	st := State{
+		Nodes: []Node{{ID: harness.CoordID, Role: "coordinator", Up: s.cl.Up(harness.CoordID)}},
+		Trips: []Trip{}, // [] in JSON, not null, before the first trip
+	}
 	for _, p := range s.cl.Parts {
 		partLogs[p] = partStates(s.cl.Log(p))
 		n := Node{ID: p, Up: s.cl.Up(p)}
