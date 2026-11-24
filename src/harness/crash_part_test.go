@@ -67,12 +67,16 @@ func TestPartCrashBeforeVoteLog(t *testing.T) {
 }
 
 // The coordinator and an in-doubt participant crash together, then both
-// restart. Every participant voted yes; p2 comes back remembering only its
-// vote and asks the coordinator, which must answer from its log: commit if
-// it logged commit, abort if it logged nothing. p2 comes back first, so its
-// Queries are already waiting when the coordinator starts, and the
-// coordinator must not answer any of them before it has recovered (the case
-// behind PR #9). Every participant ends with the same outcome.
+// restart. Every participant voted yes. While the coordinator is down nobody
+// may decide: not p1 and p3, which wait, and not p2, which restarts first,
+// remembering only its vote, and asks a coordinator that isn't there. Once
+// the coordinator restarts, every participant must reach the outcome its log
+// implies: commit if it logged commit, abort (presumed) if it logged nothing.
+//
+// This doesn't set up the PR #9 ordering, a Query already waiting when the
+// coordinator starts: simnet drops a message to a node that is down, so p2's
+// Queries are dropped until the coordinator is back. That ordering is
+// covered in coord, by TestQueryQueuedBeforeRecoveryGetsLoggedDecision.
 func TestCoordAndPartCrashTogether(t *testing.T) {
 	for _, c := range []struct {
 		name   string
