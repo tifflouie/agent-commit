@@ -350,6 +350,11 @@ func TestHTTP(t *testing.T) {
 	if st := r.state(); len(st.Trips) != 0 || len(st.Nodes) != 4 || st.Nodes[0].ID != harness.CoordID {
 		t.Fatalf("state = %+v; want no trips and the coordinator first of 4 nodes", st)
 	}
+	// Before the first trip, trips is an empty list, not null: the page
+	// reads trips.length on every poll.
+	if _, body := r.do(http.MethodGet, "/api/state"); !strings.Contains(body, `"trips":[]`) {
+		t.Fatalf("state before any trip = %s; want \"trips\":[]", body)
+	}
 }
 
 // The page itself is served at /.
