@@ -115,24 +115,46 @@ func TestSoldOutHotelAbortsTheTrip(t *testing.T) {
 	}
 }
 
-// Trips until the calendar fills: a meeting slot is never booked twice, and
-// a trip whose meeting picks a taken slot aborts.
-func TestCalendarNeverDoubleBooks(t *testing.T) {
+// stock is what the scripted catalogs are meant to hold, written out again:
+// the test checks bookings against these numbers, not against the catalog.
+var stock = map[proto.ResourceID]int{
+	"Flight 210, 07:05": 12, "Flight 44, 11:40": 8, "Flight 9, 16:15": 8,
+	"Harbor View Hotel": 8, "Union Street Inn": 8, "The Summit": 0,
+	"Dec 4, 13:00": 5, "Dec 4, 14:30": 5, "Dec 4, 16:00": 5,
+}
+
+// More trips than the stock can take: no option is ever booked past its
+// stock, every committed trip booked exactly one option per agent, and once
+// options fill up, trips that pick them abort.
+func TestNothingIsOverbooked(t *testing.T) {
 	c := startTrips(t, simnet.Seed(t))
-	commits := 0
-	for i := 0; i < 8; i++ {
+	commits, aborts := 0, 0
+	for i := 0; i < 25; i++ {
 		if _, out := c.trip(t, HotelSF); out.Decision == proto.DecisionCommit {
 			commits++
+		} else {
+			aborts++
 		}
 	}
-	cal := c.agents["p3"]
-	for _, slot := range allOptions["p3"] {
-		if n := cal.Bookings(slot); n > 1 {
-			t.Fatalf("%q booked %d times", slot, n)
+	for p, a := range c.agents {
+		total := 0
+		for _, o := range allOptions[p] {
+			n := a.Bookings(o)
+			if n > stock[o] {
+				t.Errorf("%s: %q booked %d of %d", a.Name(), o, n, stock[o])
+			}
+			if h := a.Held(o); h != 0 {
+				t.Errorf("%s: %q still holds %d", a.Name(), o, h)
+			}
+			total += n
+		}
+		if total != commits {
+			t.Errorf("%s booked %d in all, but %d trips committed", a.Name(), total, commits)
 		}
 	}
-	if commits == 0 || commits > 3 {
-		t.Fatalf("%d of 8 trips committed, want 1 to 3 (three meeting slots)", commits)
+	t.Logf("%d committed, %d aborted", commits, aborts)
+	if commits == 0 || aborts == 0 {
+		t.Fatalf("%d committed, %d aborted; want some of each with 25 trips", commits, aborts)
 	}
 }
 
