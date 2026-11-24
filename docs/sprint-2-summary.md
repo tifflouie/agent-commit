@@ -52,6 +52,9 @@ The demo application is working end-to-end with three agents (flight, hotel, cal
 
 | **Partner** | **Main contributions this sprint** |
 |---|---|
+| Su | Cooperative termination and tests; Participant list in Prepare; Coordinator crash tests; Metric 7 benchmark; Demo: Crash controls | 
+| Tiffany | Lock manager; Four property tests; Participant crash tests; Demo: Scripted agents and status page |
+| Both | Shared interfaces and reviewed each other's PRs |
 
 ## 7. Goals for the next sprint
 
