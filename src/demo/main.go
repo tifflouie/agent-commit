@@ -1,6 +1,7 @@
 // Command demo runs the trip-booking demo: a cluster of a coordinator and
 // the three scripted agents (p1 flight, p2 hotel, p3 calendar), and the
-// status page on localhost. Owner: Tiffany.
+// status page on localhost, with the crash controls (demo/controls) under
+// /control/. Owner: Tiffany.
 //
 //	go run ./demo                 # then open http://127.0.0.1:8440
 //	go run ./demo -term 0         # cooperative termination off
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"p3/agents"
+	"p3/demo/controls"
 	"p3/demo/status"
 	"p3/harness"
 	"p3/proto"
@@ -52,13 +54,17 @@ func main() {
 		log.Fatal(err) // participant.New refuses a TermTimeout that isn't longer than PrepareTimeout
 	}
 
+	log.Printf("demo: open http://%s", *addr)
+	log.Fatal(http.ListenAndServe(*addr, handler(cl, ag)))
+}
+
+// handler is everything the demo serves: the status page at /, and the crash
+// controls (Su, demo/controls) under /control/. The page finds the controls
+// with GET /control/nodes and shows Kill, Restart and Isolate on each card,
+// plus Heal.
+func handler(cl *harness.Cluster, ag map[proto.NodeID]*agents.Agent) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", status.New(cl, ag).Handler())
-	// Crash controls (Su, demo/controls). Once that package is on this
-	// branch, mount it here and the page shows its buttons:
-	//
-	//	mux.Handle("/control/", http.StripPrefix("/control", controls.Handler(cl)))
-
-	log.Printf("demo: open http://%s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, mux))
+	mux.Handle("/control/", http.StripPrefix("/control", controls.Handler(cl)))
+	return mux
 }

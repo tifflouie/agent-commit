@@ -109,11 +109,7 @@ func TestCoordCrashBeforeDecisionLog(t *testing.T) {
 		checkBooked(t, cl, cl.Parts, "seat", 0)
 		// Bookings can't show a seat still on hold, and with 5 in stock the
 		// next transaction wouldn't notice one either.
-		for _, p := range cl.Parts {
-			if h := cl.Book(p).Held("seat"); h != 0 {
-				t.Errorf("%s still holds %d seat(s) after the abort", p, h)
-			}
-		}
+		checkNothingHeld(t, cl, "seat")
 
 		// The aborted transaction left no lock behind: the next one commits.
 		tx2, out, err := book(t, cl, onEach(cl.Parts, "seat"))
