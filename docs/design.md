@@ -16,6 +16,9 @@ Decisions both partners code against. Change only by agreement.
 | `participant` | Participant library around a Handler | Tiffany |
 | `lockmanager` | The participant's no-wait lock manager, with an optional lock history for tests | Tiffany |
 | `mockbook` | Booking service used as the Handler in tests | Tiffany |
+| `agents` | The demo's scripted flight, hotel and calendar agents: Handlers that pick an option from a seeded generator | Tiffany |
+| `demo` | `go run ./demo`: a cluster of the three agents with the status page and the crash controls | Tiffany |
+| `demo/status` | The demo's status page: books trips and shows what each node has logged | Tiffany |
 | `demo/controls` | Demo crash controls: kill, restart, isolate, heal over HTTP | Su |
 
 ## Concurrency model

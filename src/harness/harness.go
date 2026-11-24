@@ -225,7 +225,9 @@ func (c *Cluster) Part(id proto.NodeID) *participant.Participant {
 func (c *Cluster) Handler(id proto.NodeID) proto.Handler { return c.node(id).handler }
 
 // Book returns participant id's Handler as a *mockbook.Service, or nil if it
-// is something else.
+// is something else. That includes a Handler that wraps a mockbook, such as
+// a scripted agent or a test's counting wrapper: keep your own reference to
+// those, as the agents' tests and the status page do.
 func (c *Cluster) Book(id proto.NodeID) *mockbook.Service {
 	s, _ := c.Handler(id).(*mockbook.Service)
 	return s
