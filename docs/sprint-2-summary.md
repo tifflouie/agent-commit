@@ -44,6 +44,8 @@ We tested four properties, which were run on concurrent transactions seeded with
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
 
+The demo application is working end-to-end with three agents (flight, hotel, calendar), a status page, and different crash controls. During our presentation, we will demonstrate fault tolerance by crashing the coordinator mid-transaction, restarting the coordinator, killing a participant, and isolating a participant. 
+
 ## 6. Who did what
 
 *Summarize each partner's main contributions this sprint.*
