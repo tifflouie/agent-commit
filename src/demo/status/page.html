@@ -409,7 +409,7 @@
                 }).join("");
                 const ctl = controls ? `<div class="controls">
         <button class="small" data-act="kill" data-node="${esc(n.id)}" ${n.up ? "" : "disabled"}>Kill</button>
-        <button class="small" data-act="restart" data-node="${esc(n.id)}">Restart</button>
+        <button class="small" data-act="restart" data-node="${esc(n.id)}" ${n.up ? "disabled" : ""}>Restart</button>
         <button class="small" data-act="isolate" data-node="${esc(n.id)}" ${isolated[n.id] ? "disabled" : ""}>Isolate</button>
       </div>` : "";
                 return `<div class="card ${n.up ? "" : "down"}">
