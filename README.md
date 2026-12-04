@@ -17,3 +17,6 @@ Key design choices:
 The design doc is in [`docs/design.md`](docs/design.md) and the measurements are in
 [`docs/benchmarks.md`](docs/benchmarks.md).
 
+## Requirements
+Go 1.22 or later. The Go module (`p3`) is in `src/`, so run every command
+below from `src/`.
