@@ -20,3 +20,32 @@ The design doc is in [`docs/design.md`](docs/design.md) and the measurements are
 ## Requirements
 Go 1.22 or later. The Go module (`p3`) is in `src/`, so run every command
 below from `src/`.
+
+## Run the demo
+```
+cd src
+go run ./demo
+```
+
+Then open http://127.0.0.1:8440.
+
+The page has four parts:
+- **Trip buttons**: book a trip, book with a sold-out hotel (one agent votes no, so the whole trip aborts), or crash the coordinator mid-trip. 
+- **Node cards**: Each node's state, and each agent's options with how many are booked and held. 
+- **Crash controls**, on each node's card:
+    - **Kill** crash the node: it stops and loses its memory, keeping only its log. 
+    - **Restart** brings a killed or crashed node back; it recovers from its log. 
+    - **Isolate** cuts the node off from the network while it keeps running, like a partition.
+    - **Heal network** reconnects isolated nodes; messages lost while they were cut off are resent.
+- **Trips table**: What each node has logged about every trip, read from its log. 
+
+Things to try:
+1. **Coordinator crashes mid-trip**: the flight commits, and the hotel and calendar wait, then commit about 3s later by asking the flight agent. Click Restart on the coordinator: it reads its commit decision from its log, and the column turn from "committed, waiting for acks" to "committed". 
+2. **Kill the hotel, then book a trip**: after about a second (the PrepareTimout), the trip aborts with "prepare timeout" because the hotel never votes. Click restart on the hotel, and the coordinator's decison changes to "aborted" once the hotel gets the abort. The next trip commits. 
+3. **Isolate the calendar, then click Book a trip**: The calendar's card shows "isolated". It keeps running, but no messages reach it. After about a second, the trip aborts with "prepare timeout". Click Heal network: the "isolated" chip disappears, the coordinator's resent abort reaches the calendar, and the coordinator's decision changes to "aborted". The next trip commits. 
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-seed` | `3` | Seed for the network and the agents' picks; the same seed replays the same picks |
+| `-term` | `3s` | How long an in-doubt participant waits before asking its peers; `0` turns cooperative termination off |
+| `-addr` | `127.0.0.1:8440` | Where to serve the page; keep it on localhost, since the controls can kill nodes |
