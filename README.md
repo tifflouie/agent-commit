@@ -49,3 +49,23 @@ Things to try:
 | `-seed` | `3` | Seed for the network and the agents' picks; the same seed replays the same picks |
 | `-term` | `3s` | How long an in-doubt participant waits before asking its peers; `0` turns cooperative termination off |
 | `-addr` | `127.0.0.1:8440` | Where to serve the page; keep it on localhost, since the controls can kill nodes |
+
+## Run the tests
+```
+cd src
+go test ./...                       # everything
+go test -race -count=1 ./...        # with the race detector, no cache
+```
+ 
+Useful variations:
+ 
+```
+go test -v -run '^TestIsolation$' ./harness                # one test
+SEED=7 go test ./harness                                   # replay a run's network faults
+SIMNET_TRACE=1 go test -v -run '^TestCompletionUnderMessageFaults$' ./harness   # print every message's fate
+```
+ 
+A failing test prints the `SEED=` command that reproduces it. Unit tests live next to
+each package. The full-cluster tests are in `src/harness`: the property tests,
+the crash tests for every named crash point, the torn-log test and the
+cooperative termination tests.
