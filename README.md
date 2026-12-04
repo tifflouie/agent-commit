@@ -6,10 +6,10 @@
 Let’s say you need to go on a business trip, so you ask your agent to book a flight, a hotel, and a meeting through separate services. If one fails halfway, the traveler is left with a flight and no hotel. 
 
 ## Solution
-We built a two-phase commit (2PC) component in Go. A coordinator books a flight, a hotel and a meeting through three separate booking agents as one transaction. So all three books or none do. 
+We built a two-phase commit (2PC) component in Go. A coordinator books a flight, a hotel and a meeting through three separate booking agents as one transaction. So all three book, or none do. 
 
 Key design choices:
-- **Durable**: every node writes a checksummed write-ahead log, fysnced before it acts, and rebuilds its state from that log after a crash.
+- **Durable**: every node writes a checksummed write-ahead log, fsynced before it acts, and rebuilds its state from that log after a crash.
 - **Concurrent**: participants lock what a transaction touches before checking availability, with no-wait locks, so nothing overbooks and nothing deadlocks. 
 - **Fault tolerant**: lost messages are resent, timeouts end stuck votes, and with cooperative termination, in-doubt participants can learn the outcome from each other while the coordinator is down. 
 - **Tested under faults**: A seeded simulated network drops, duplicates, delays and partitions messages, and every named crash point in the protocol has a full-cluster test. 
@@ -31,18 +31,18 @@ Then open http://127.0.0.1:8440.
 
 The page has four parts:
 - **Trip buttons**: book a trip, book with a sold-out hotel (one agent votes no, so the whole trip aborts), or crash the coordinator mid-trip. 
-- **Node cards**: Each node's state, and each agent's options with how many are booked and held. 
+- **Node cards**: each node's state, and each agent's options with how many are booked and held. 
 - **Crash controls**, on each node's card:
-    - **Kill** crash the node: it stops and loses its memory, keeping only its log. 
+    - **Kill** crashes the node: it stops and loses its memory, keeping only its log. 
     - **Restart** brings a killed or crashed node back; it recovers from its log. 
     - **Isolate** cuts the node off from the network while it keeps running, like a partition.
     - **Heal network** reconnects isolated nodes; messages lost while they were cut off are resent.
-- **Trips table**: What each node has logged about every trip, read from its log. 
+- **Trips table**: what each node has logged about every trip, read from its log. 
 
 Things to try:
-1. **Coordinator crashes mid-trip**: the flight commits, and the hotel and calendar wait, then commit about 3s later by asking the flight agent. Click Restart on the coordinator: it reads its commit decision from its log, and the column turn from "committed, waiting for acks" to "committed". 
-2. **Kill the hotel, then book a trip**: after about a second (the PrepareTimout), the trip aborts with "prepare timeout" because the hotel never votes. Click restart on the hotel, and the coordinator's decison changes to "aborted" once the hotel gets the abort. The next trip commits. 
-3. **Isolate the calendar, then click Book a trip**: The calendar's card shows "isolated". It keeps running, but no messages reach it. After about a second, the trip aborts with "prepare timeout". Click Heal network: the "isolated" chip disappears, the coordinator's resent abort reaches the calendar, and the coordinator's decision changes to "aborted". The next trip commits. 
+1. **Coordinator crashes mid-trip**: the flight commits, and the hotel and calendar wait, then commit about 3s later by asking the flight agent. Click Restart on the coordinator: it reads its commit decision from its log, and its column turns from "committed, waiting for acks" to "committed". The Outcome column still says "coordinator crashed", because it shows what the client saw when the crash happened.
+2. **Kill the hotel, then click Book a trip**: after about a second (the PrepareTimeout), the trip aborts with "prepare timeout" because the hotel never votes. Click Restart on the hotel, and the coordinator's column for that trip changes from "aborted, waiting for acks" to "aborted" once the hotel gets the abort. The next trip commits. 
+3. **Isolate the calendar, then click Book a trip**: the calendar's card shows "isolated". It keeps running, but no messages reach it. After about a second, the trip aborts with "prepare timeout". Click Heal network: the "isolated" chip disappears, the coordinator's resent abort reaches the calendar, and the coordinator's column for that trip changes from "aborted, waiting for acks" to "aborted". The next trip commits. 
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -111,4 +111,3 @@ after a coordinator crash, with and without cooperative termination
 | `docs/proposal.md`, `docs/P3 Proposal (from Gradescope).pdf` | Our project proposal |
 | `docs/sprint-1-summary.md`, `docs/sprint-2-summary.md` | Sprint summaries |
 | `AI_DISCLOSURE.md` | Each partner's AI tool usage disclosure |
- 
