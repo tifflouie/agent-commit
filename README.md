@@ -69,3 +69,23 @@ A failing test prints the `SEED=` command that reproduces it. Unit tests live ne
 each package. The full-cluster tests are in `src/harness`: the property tests,
 the crash tests for every named crash point, the torn-log test and the
 cooperative termination tests.
+
+## Run the benchmarks
+```
+cd src
+go test -run '^$' -bench . -benchtime 1x ./bench/     # quick check that every benchmark runs
+```
+ 
+The commands that produced the numbers in `docs/benchmarks.md` (about 11
+minutes in total):
+ 
+```
+go test -run '^$' -bench 'CommitLatency|Throughput|Logging|Retry' -benchtime 2s -count 5 ./bench/
+go test -run '^$' -bench Recovery -benchtime 10x -count 3 ./bench/
+go test -run '^$' -bench Blocking -benchtime 10x -count 3 ./bench/
+```
+ 
+They measure commit latency, throughput and abort rate, logging cost, retry
+overhead under message loss, recovery time, and how long participants block
+after a coordinator crash, with and without cooperative termination
+(including the case where no participant knows the outcome).
