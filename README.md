@@ -89,3 +89,26 @@ They measure commit latency, throughput and abort rate, logging cost, retry
 overhead under message loss, recovery time, and how long participants block
 after a coordinator crash, with and without cooperative termination
 (including the case where no participant knows the outcome).
+
+## File structure
+| Path | What it contains |
+|---|---|
+| `src/proto` | Types and interfaces shared by every package: messages, the `Handler` a booking service implements, the `Log` interface, and `Config` (all timeouts) |
+| `src/coord` | The coordinator, plus the client API (`Begin`, `Stage`, `Commit`, `Abort`): logs BEGIN, DECISION and END, presumed abort, resends, and recovery from its log |
+| `src/participant` | The participant library a service runs its `Handler` inside: locking, voting, the Tp timeout, recovery; `termination.go` is cooperative termination |
+| `src/lockmanager` | No-wait, all-or-nothing lock manager, with an optional lock history for tests |
+| `src/wal` | The durable log: checksummed records, fsync on every append, recovery from a torn tail |
+| `src/memlog` | An in-memory log for unit tests |
+| `src/simnet` | The seeded, fault-injecting network: drops, duplicates, delays and reordering, partitions |
+| `src/crash` | Named crash points that tests (and the demo) can arm to stop a node at an exact step |
+| `src/mockbook` | The booking service tests run against: capacity, holds and bookings per resource |
+| `src/harness` | Starts a full cluster on simnet and can kill, restart and isolate nodes; holds the full-cluster tests (`properties_test.go`, `crash_coord_test.go`, `crash_part_test.go`, `torn_test.go`, `termination_test.go`, `harness_test.go`) |
+| `src/agents` | The demo's scripted flight, hotel and calendar agents, which pick an option with a seeded generator |
+| `src/demo` | `main.go` runs the demo; `status/` is the status page (`status.go`, `page.html`); `controls/` is the crash controls over HTTP |
+| `src/bench` | Benchmarks for the seven performance metrics in our proposal |
+| `docs/design.md` | The design: packages and owners, messages, logs, locking, recovery, cooperative termination, crash points and timeouts |
+| `docs/benchmarks.md` | Benchmark results, setup and analysis |
+| `docs/proposal.md`, `docs/P3 Proposal (from Gradescope).pdf` | Our project proposal |
+| `docs/sprint-1-summary.md`, `docs/sprint-2-summary.md` | Sprint summaries |
+| `AI_DISCLOSURE.md` | Each partner's AI tool usage disclosure |
+ 
